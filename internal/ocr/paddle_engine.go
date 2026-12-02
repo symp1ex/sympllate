@@ -267,6 +267,29 @@ func (e *PaddleEngine) recognizePage(ctx context.Context, validated translation.
 	words := make([]OCRWord, 0, len(merged))
 	minimumConfidence, confidenceTotal := 1.0, 0.0
 	for _, region := range merged {
+		semanticReason := ""
+		if crop, retry := FragmentRetryBox(decoded, region.Box, region.Text); retry {
+			text, confidence, recognizer, retryErr := e.recognizeCrop(ocrCtx, cropImage(decoded, crop), plan)
+			if retryErr != nil {
+				if ocrCtx.Err() != nil {
+					return OCRPage{}, diagnostics, e.contextError(ctx, ocrCtx, retryErr)
+				}
+				diagnostics.Regions = append(diagnostics.Regions, paddleRegionDiagnostic(region, "fragment_retry_error_preserve_original"))
+				if e.log != nil {
+					e.log.Printf("PaddleOCR fragment retry warning: mode=%s box=%v error=%v", invocationMode(ctx), region.Box, retryErr)
+				}
+				continue
+			}
+			text = strings.TrimSpace(text)
+			if !plausibleFragmentRetry(region.Text, text, confidence) {
+				diagnostics.Regions = append(diagnostics.Regions, paddleRegionDiagnostic(region, "fragment_retry_unconfirmed_preserve_original"))
+				continue
+			}
+			diagnostics.Regions = append(diagnostics.Regions, paddleRegionDiagnostic(region, "fragment_retry_recovered"))
+			region = tightenRecoveredRegion(region, crop)
+			region.Text, region.RecognizerConfidence, region.Recognizer = text, confidence, recognizer
+			semanticReason = "fragment_retry_recovered"
+		}
 		result, confidence := region.Text, region.RecognizerConfidence
 		regionDiagnostic := paddleRegionDiagnostic(region, "semantic_source")
 		diagnostics.Regions = append(diagnostics.Regions, regionDiagnostic)
@@ -287,7 +310,7 @@ func (e *PaddleEngine) recognizePage(ctx context.Context, validated translation.
 			Text: result, Confidence: confidence * 100, Box: region.Box, Polygon: publicPolygon(region.Polygon),
 			DetectorConfidence: region.DetectorConfidence * 100, RecognizerConfidence: confidence * 100,
 			Detected: true, Recognized: true, TextAccepted: true, CleanupSafe: cleanupSafe,
-			Accepted: true, Recognizer: region.Recognizer, GeometryLevel: region.Pass, SemanticStatus: "semantic_source",
+			Accepted: true, Recognizer: region.Recognizer, GeometryLevel: region.Pass, SemanticStatus: "semantic_source", SemanticReason: semanticReason,
 		})
 	}
 	if diagnostics.RecognizedCandidates > 0 {

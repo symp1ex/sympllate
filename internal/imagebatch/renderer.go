@@ -58,6 +58,9 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 	for _, paragraph := range page.Paragraphs {
 		paragraphIDs[paragraph.ID] = struct{}{}
 		appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "ocr", Decision: "grouped", Strategy: page.Diagnostics.Backend})
+		if recoveredPaddleLine(paragraph) {
+			appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "ocr", Decision: "recovered", Reason: "fragment_retry_recovered", Strategy: "local_crop"})
+		}
 	}
 	for _, block := range translation.Blocks {
 		if _, ok := paragraphIDs[block.ID]; !ok {
@@ -83,7 +86,17 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		}
 		sourceBoxes[index] = sourceGeometries[index].Bounds
 	}
-	structuralParents := inferStructuralParents(source, page.Paragraphs, sourceGeometries)
+	edges := newStructuralEdgeMap(source)
+	structuralParents := inferStructuralParentsFromEdges(edges, page.Paragraphs, sourceGeometries)
+	paddleGeometry := strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle")
+	controlInks := make([]controlInk, len(page.Paragraphs))
+	if paddleGeometry {
+		for index, paragraph := range page.Paragraphs {
+			if controlText(paragraph) {
+				controlInks[index] = measureControlInk(source, ocrRectangle(sourceBoxes[index]))
+			}
+		}
+	}
 	document.StructuralParents = uniqueStructuralParents(structuralParents)
 	document.SourceGeometries = append(document.SourceGeometries, sourceGeometries...)
 	initialReasons := make([]string, len(page.Paragraphs))
@@ -91,6 +104,19 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 	for index, paragraph := range page.Paragraphs {
 		block, ok := translated[paragraph.ID]
 		reason := initialRenderCandidateReason(paragraph, block, ok, sourceBoxes[index])
+		if reason == "" && paddleGeometry && len(paragraph.Lines) == 1 {
+			_, retry := ocr.FragmentRetryBox(source, sourceBoxes[index], paragraph.Text)
+			if recoveredPaddleLine(paragraph) && block.SourceText != paragraph.Text {
+				reason = "translation_precedes_ocr_recovery"
+			} else if retry {
+				reason = "unconfirmed_ocr_fragment"
+			} else if controlText(paragraph) && paragraph.Confidence < 35 && !paragraphCleanupSafe(paragraph) {
+				ink := controlInks[index].text
+				if !ink.Empty() && ink.Dx() <= ink.Dy()*3/2 && controlInkContrast(source, ink) < 75 {
+					reason = "non_semantic_ocr_noise"
+				}
+			}
+		}
 		if reason == "" {
 			supported, supportErr := r.supportsText(block.TranslatedText)
 			if supportErr != nil {
@@ -130,7 +156,6 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		}
 	}
 	normalizeLocalTypographyWithin(page.Paragraphs, fontEstimates, fontEligible, transform, structuralParents)
-	paddleGeometry := strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle")
 	activeTextRegions := make([]ocr.OCRBox, 0, len(page.Paragraphs))
 	for index, paragraph := range page.Paragraphs {
 		if err := ctx.Err(); err != nil {
@@ -168,6 +193,9 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 			}
 			if reason == "passthrough_no_translation_needed" {
 				decision = "passthrough"
+			}
+			if reason == "unconfirmed_ocr_fragment" || reason == "translation_precedes_ocr_recovery" {
+				decision = "preserved_original"
 			}
 			appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "candidate", Decision: decision, Reason: reason})
 			continue
@@ -211,6 +239,60 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		if err != nil {
 			return RenderDocument{}, fmt.Errorf("layout block %s: %w", paragraph.ID, err)
 		}
+		var controlCleanup *ocr.OCRBox
+		if recoveredPaddleLine(paragraph) {
+			ink := sourceBoxes[index]
+			controlCleanup = &ink
+		}
+		lineLayouts := positionTextLines(fit, textBox, alignment, verticalAlignment, r.config.HorizontalTextPadding, r.config.VerticalTextPadding)
+		if paddleGeometry {
+			placements := mixedControlLines(edges, source, paragraph, transform)
+			if len(placements) == 0 && fontEstimate.VisibleInkBox == nil && controlText(paragraph) {
+				placement := localControlPlacement(edges, source, index, sourceBoxes, controlInks, structuralParents, fit, lineLayouts, paragraph.Text)
+				if placement.reason != "" {
+					placements = []controlPlacement{placement}
+				} else if fit.Fits && len(lineLayouts) == 1 && isOptionGroupFieldLabel(index, sourceBoxes, controlInks, structuralParents) {
+					ink := boxForRectangle(controlInks[index].text)
+					controlCleanup = &ink
+				}
+			}
+			if len(placements) > 0 {
+				local, localLines, estimate, localErr := r.fitControlLines(ctx, paragraph, block.TranslatedText, placements, preferredFontSize)
+				if localErr != nil {
+					return RenderDocument{}, fmt.Errorf("layout control %s: %w", paragraph.ID, localErr)
+				}
+				if !local.Fits {
+					reason := local.FallbackReason
+					document.SkippedBlocks = append(document.SkippedBlocks, skippedRenderBlock("layout", reason, paragraph, block, sourceBoxes[index]))
+					appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "layout", Decision: "preserved_original", Reason: reason})
+					continue
+				}
+				var bounds image.Rectangle
+				for _, placement := range placements {
+					bounds = bounds.Union(placement.bounds)
+				}
+				textBox, fit, lineLayouts = boxForRectangle(bounds), local, localLines
+				fontEstimate.BeforeInkFontSize = preferredFontSize
+				fontEstimate.FontSize, preferredFontSize = estimate, estimate
+				alignment = "left"
+				if placements[0].center {
+					alignment = "center"
+				}
+				decorateLayoutResult(&fit, preferredFontSize, sourceLineCount(paragraph), fontEstimate.LineStep, alignment, layoutBase,
+					layoutCandidate{box: textBox, expanded: !boxContains(layoutBase, textBox)},
+					fit.FontSize < preferredFontSize*r.config.Layout.PreferredShrinkRatio)
+				fit.FallbackReason = local.FallbackReason
+				if len(placements) == 1 {
+					ink := boxForRectangle(placements[0].ink)
+					controlCleanup = &ink
+					fontEstimate.VisibleInkBox = &ink
+				}
+				appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: "adjusted", Reason: local.FallbackReason, Strategy: "control_ink_bounds"})
+				if len(placements) > 1 {
+					appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "layout", Decision: "split", Reason: "distinct_control_rows", Strategy: local.FallbackReason})
+				}
+			}
+		}
 		if !fit.Fits {
 			document.SkippedBlocks = append(document.SkippedBlocks, skippedRenderBlock("layout", "locality_preserving_hard_failure", paragraph, block, sourceBoxes[index]))
 			appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "layout", Decision: "hard_failed", Reason: "text_cannot_fit_within_local_bounds", Strategy: fit.FallbackReason})
@@ -240,7 +322,6 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 			}
 			appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "layout", Decision: "fit", Strategy: strategy})
 		}
-		lineLayouts := positionTextLines(fit, textBox, alignment, verticalAlignment, r.config.HorizontalTextPadding, r.config.VerticalTextPadding)
 		cleanupRegions := cleanupRegionsFor(paragraph, transform, width, height)
 		cleanupSafe := paragraphCleanupSafe(paragraph)
 		if !cleanupSafe {
@@ -257,7 +338,8 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		crossedParent := containmentViolation > 0
 		visualRisk := layoutVisualRisk(fit)
 		document.Blocks = append(document.Blocks, RenderBlock{
-			ID: paragraph.ID, SourceText: paragraph.Text, TranslatedText: block.TranslatedText,
+			ControlCleanupBox: controlCleanup,
+			ID:                paragraph.ID, SourceText: paragraph.Text, TranslatedText: block.TranslatedText,
 			SourceBox: sourceBoxes[index], SourcePolygon: paragraphPolygon(paragraph), SourceGeometry: sourceGeometries[index], CleanupBox: cleanup, CleanupRegions: cleanupRegions, TextBox: textBox,
 			StructuralParentID: parent.ID, StructuralParentType: parent.Type, StructuralParentBounds: parent.Bounds, StructuralParentDetection: parent.Detection,
 			SourceColumn: parent.SourceColumn, SourceCell: parent.SourceCell, MaximumLocalExpansion: parent.MaximumLocalExpansion,

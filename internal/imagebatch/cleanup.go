@@ -179,6 +179,15 @@ func (r *Renderer) Clean(ctx context.Context, source *image.NRGBA, document Rend
 	neuralBlocks := make([]blockCleanup, 0, len(document.Blocks))
 	solid := make([]blockCleanup, 0, len(document.Blocks))
 	claimed := image.NewGray(source.Bounds())
+	var controlClaimed *image.Gray
+	for _, block := range document.Blocks {
+		if block.ControlCleanupBox != nil {
+			if controlClaimed == nil {
+				controlClaimed = image.NewGray(source.Bounds())
+			}
+			fillMaskRectangle(claimed, ocrRectangle(*block.ControlCleanupBox).Inset(-1).Intersect(source.Bounds()))
+		}
+	}
 	filtered := document
 	filtered.Blocks = make([]RenderBlock, 0, len(document.Blocks))
 	filtered.SkippedBlocks = append([]SkippedRenderBlock(nil), document.SkippedBlocks...)
@@ -190,6 +199,41 @@ func (r *Renderer) Clean(ctx context.Context, source *image.NRGBA, document Rend
 		}
 		if block.CleanupMode != CleanupSolid && block.CleanupMode != CleanupNeural {
 			return nil, filtered, stats, fmt.Errorf("block %s has unknown cleanup mode %q", block.ID, block.CleanupMode)
+		}
+		if block.ControlCleanupBox != nil {
+			ink := ocrRectangle(*block.ControlCleanupBox)
+			fillMaskRectangle(stats.Diagnostics.OCRRegions, ink)
+			blockStats := CleanupBlockStats{ID: block.ID, CleanupMode: CleanupSolid, Region: *block.ControlCleanupBox,
+				OCRLevel: "visible_ink", RegionPixels: ink.Dx() * ink.Dy()}
+			mask, rows, reason := controlCleanupMask(source, ink, controlClaimed)
+			if !block.CleanupSafe {
+				reason = "cleanup_unsafe"
+			}
+			if reason != "" {
+				stats.Blocks = append(stats.Blocks, blockStats)
+				filtered.SkippedBlocks = append(filtered.SkippedBlocks, SkippedRenderBlock{ID: block.ID, Stage: "cleanup", Reason: reason,
+					SourceText: block.SourceText, SourceBox: block.SourceBox, TranslationText: block.TranslatedText})
+				appendBlockFate(&filtered, block.ID, BlockFateEvent{Stage: "cleanup", Decision: "preserved_original", Reason: reason})
+				continue
+			}
+			for _, row := range rows {
+				for x := row.bounds.Min.X; x < row.bounds.Max.X; x++ {
+					if mask.GrayAt(x, row.bounds.Min.Y).Y != 0 {
+						target.SetNRGBA(x, row.bounds.Min.Y, row.background)
+					}
+				}
+			}
+			mergeMask(controlClaimed, mask)
+			mergeMask(stats.Diagnostics.CandidateMask, mask)
+			mergeMask(stats.Diagnostics.FinalCleanupMask, mask)
+			stats.UniformRegions++
+			pixels := countMask(mask)
+			blockStats.CandidatePixels, blockStats.FinalCleanupPixels = pixels, pixels
+			blockStats.CleanupPixelRatio = float64(pixels) / float64(max(1, blockStats.RegionPixels))
+			stats.Blocks = append(stats.Blocks, blockStats)
+			filtered.Blocks = append(filtered.Blocks, block)
+			appendBlockFate(&filtered, block.ID, BlockFateEvent{Stage: "cleanup", Decision: "cleaned", Strategy: "verified_control_background"})
+			continue
 		}
 		ocrCleanupUnsafe := block.CleanupSafetyKnown && !block.CleanupSafe
 		built, err := buildSafeTextMask(ctx, source, block, maskConfig)

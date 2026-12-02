@@ -164,6 +164,7 @@ type RenderBlock struct {
 	SourceGeometry                SourceTextGeometry `json:"sourceGeometry,omitempty"`
 	CleanupBox                    ocr.OCRBox         `json:"cleanupBox"`
 	CleanupRegions                []CleanupRegion    `json:"cleanupRegions,omitempty"`
+	ControlCleanupBox             *ocr.OCRBox        `json:"controlCleanupBox,omitempty"`
 	TextBox                       ocr.OCRBox         `json:"textBox"`
 	StructuralParentID            string             `json:"structuralParentId,omitempty"`
 	StructuralParentType          string             `json:"structuralParentType,omitempty"`

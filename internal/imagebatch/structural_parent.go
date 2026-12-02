@@ -18,29 +18,32 @@ type structuralEdgeMap struct {
 }
 
 func inferStructuralParents(source *image.NRGBA, paragraphs []ocr.OCRParagraph, geometries []SourceTextGeometry) []StructuralParent {
+	return inferStructuralParentsFromEdges(newStructuralEdgeMap(source), paragraphs, geometries)
+}
+
+func inferStructuralParentsFromEdges(edges structuralEdgeMap, paragraphs []ocr.OCRParagraph, geometries []SourceTextGeometry) []StructuralParent {
 	parents := make([]StructuralParent, len(geometries))
-	edges := newStructuralEdgeMap(source)
 	for index, geometry := range geometries {
 		base := geometry.Bounds
 		lineHeight := max(1, base.Height/max(1, len(paragraphs[index].Lines)))
 		if bounds, ok := edges.enclosingRectangle(base, lineHeight); ok {
 			parentType := classifyStructuralRectangle(index, bounds, lineHeight, paragraphs, geometries)
-			parent := newStructuralParent(parentType, bounds, "stable_border_rectangle", source.Bounds().Dx(), source.Bounds().Dy())
+			parent := newStructuralParent(parentType, bounds, "stable_border_rectangle", edges.width, edges.height)
 			if parentType == "table_cell" {
 				parent.SourceCell = parent.ID
 			}
 			parents[index] = parent
 			continue
 		}
-		if bounds, column, ok := inferDocumentColumn(base, geometries, source.Bounds().Dx(), source.Bounds().Dy()); ok {
-			parent := newStructuralParent("document_column", bounds, "ocr_column_cluster", source.Bounds().Dx(), source.Bounds().Dy())
+		if bounds, column, ok := inferDocumentColumn(base, geometries, edges.width, edges.height); ok {
+			parent := newStructuralParent("document_column", bounds, "ocr_column_cluster", edges.width, edges.height)
 			parent.SourceColumn = column
 			parents[index] = parent
 			continue
 		}
 		padding := lineHeight * 3
-		bounds := ClampBox(ExpandBox(base, CleanupPadding{Horizontal: padding, Vertical: padding}, source.Bounds().Dx(), source.Bounds().Dy()), source.Bounds().Dx(), source.Bounds().Dy())
-		parents[index] = newStructuralParent("local_text_region", bounds, "source_text_cluster", source.Bounds().Dx(), source.Bounds().Dy())
+		bounds := ExpandBox(base, CleanupPadding{Horizontal: padding, Vertical: padding}, edges.width, edges.height)
+		parents[index] = newStructuralParent("local_text_region", bounds, "source_text_cluster", edges.width, edges.height)
 	}
 	return parents
 }

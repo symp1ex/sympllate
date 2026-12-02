@@ -337,7 +337,24 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 		return finish("no_text", ""), nil, false
 	}
 	blocks := make([]translation.TranslationBlock, 0, len(page.Paragraphs))
+	controlLines := make(map[string][]ocr.OCRLine)
+	var controlEdges structuralEdgeMap
+	transform, transformErr := NewCoordinateTransform(prepared.Image.Bounds().Dx(), prepared.Image.Bounds().Dy(), page.Image.Width, page.Image.Height)
+	paddle := transformErr == nil && strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle")
 	for _, paragraph := range page.Paragraphs {
+		if paddle && len(paragraph.Lines) == 3 {
+			if controlEdges.width == 0 {
+				controlEdges = newStructuralEdgeMap(prepared.Image)
+			}
+			if len(mixedControlLines(controlEdges, prepared.Image, paragraph, transform)) > 0 {
+				controlLines[paragraph.ID] = paragraph.Lines
+				for _, line := range paragraph.Lines {
+					blocks = append(blocks, translation.TranslationBlock{ID: line.ID, Text: line.Text})
+				}
+				s.logf("image batch translation split control lines: id=%s name=%s block=%s lines=%d", job.status.ID, report.SourceFile, paragraph.ID, len(paragraph.Lines))
+				continue
+			}
+		}
 		lines := make([]string, 0, len(paragraph.Lines))
 		for _, line := range paragraph.Lines {
 			lines = append(lines, line.Text)
@@ -393,6 +410,13 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 	document := TranslationDocument{SchemaVersion: SchemaVersion, SourceFile: outputName, Source: job.request.Source, Target: job.request.Target, Status: documentStatus, Blocks: make([]TranslatedBlock, 0, len(page.Paragraphs))}
 	for _, paragraph := range page.Paragraphs {
 		translatedBlock, translatedOK := translatedByID[paragraph.ID]
+		if lines := controlLines[paragraph.ID]; len(lines) > 0 {
+			translatedBlock, translatedOK = assembleControlTranslation(paragraph.ID, lines, translatedByID)
+			if !translatedOK {
+				document.Status = "partial"
+				s.logf("image batch translation control mapping incomplete: id=%s name=%s block=%s", job.status.ID, report.SourceFile, paragraph.ID)
+			}
+		}
 		blockStatus := "translated"
 		if !translatedOK || strings.TrimSpace(translatedBlock.Text) == "" {
 			blockStatus = "failed"
@@ -535,6 +559,21 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 	s.renderDebug(ctx, job, &report, prepared.Validated.Data, page)
 	s.renderDebugArtifacts(ctx, job, &report, prepared.Image, cleanedDebug, cleaned, renderDocument, cleanupStats)
 	return finish(status, ""), nil, false
+}
+
+func assembleControlTranslation(id string, lines []ocr.OCRLine, byID map[string]translation.TranslatedTextBlock) (translation.TranslatedTextBlock, bool) {
+	block := translation.TranslatedTextBlock{ID: id}
+	texts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		part, ok := byID[line.ID]
+		if !ok || len(nonEmptyTextLines(part.Text)) != 1 {
+			return translation.TranslatedTextBlock{}, false
+		}
+		texts = append(texts, strings.TrimSpace(part.Text))
+		block.Parts = append(block.Parts, translation.TranslatedTextPart{ID: line.ID, SourceText: line.Text, TranslatedText: part.Text})
+	}
+	block.Text = strings.Join(texts, "\n")
+	return block, true
 }
 
 func markDocumentRendered(document *RenderDocument) {
