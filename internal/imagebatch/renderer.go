@@ -130,6 +130,7 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		}
 	}
 	normalizeLocalTypographyWithin(page.Paragraphs, fontEstimates, fontEligible, transform, structuralParents)
+	paddleGeometry := strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle")
 	activeTextRegions := make([]ocr.OCRBox, 0, len(page.Paragraphs))
 	for index, paragraph := range page.Paragraphs {
 		if err := ctx.Err(); err != nil {
@@ -192,6 +193,19 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		container := parent.Bounds
 		alignment, verticalAlignment := chooseAlignment(paragraph, transform, container)
 		fontEstimate := fontEstimates[index]
+		if paddleGeometry {
+			reason, err := refineShortLabelTypography(source, r.fonts, paragraph, transform, r.config.MinimumFontSize, &fontEstimate)
+			if err != nil {
+				return RenderDocument{}, fmt.Errorf("estimate source font size for block %s: %w", paragraph.ID, err)
+			}
+			if reason != "" {
+				decision := "retained"
+				if fontEstimate.VisibleInkBox != nil {
+					decision = "adjusted"
+				}
+				appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: decision, Reason: reason, Strategy: "visible_ink_bounds"})
+			}
+		}
 		preferredFontSize := fontEstimate.FontSize
 		textBox, fit, err := r.fitBlockWithin(ctx, block.TranslatedText, preferredFontSize, sourceLineCount(paragraph), fontEstimate.LineStep, alignment, layoutBase, protectedRegions, -1, activeTextRegions, width, height, parent.Bounds)
 		if err != nil {
@@ -248,7 +262,7 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 			StructuralParentID: parent.ID, StructuralParentType: parent.Type, StructuralParentBounds: parent.Bounds, StructuralParentDetection: parent.Detection,
 			SourceColumn: parent.SourceColumn, SourceCell: parent.SourceCell, MaximumLocalExpansion: parent.MaximumLocalExpansion,
 			ContainmentViolationPixels: containmentViolation, CrossedActualParent: crossedParent, OverlapWithContainerBorder: overlapsContainerBorder(textBox, parent),
-			OverlapWithIndependentControl: independentOverlap > .12, DetachedContinuation: strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle") && detachedPaddleContinuation(page.Paragraphs, index),
+			OverlapWithIndependentControl: independentOverlap > .12, DetachedContinuation: paddleGeometry && detachedPaddleContinuation(page.Paragraphs, index),
 			ContextualFontOutlier: contextualFontOutlier(fontEstimate), ReadabilityRisk: visualRisk,
 			SourceWords: sourceWords, SourceLines: sourceLines, SourceLineHeights: sourceHeights, SourceLineWidths: sourceWidths, SourceLineGaps: sourceGaps,
 			FontEstimate: fontEstimate,

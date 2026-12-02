@@ -263,6 +263,8 @@ type FontStyleEstimate struct {
 	LineStep            float64                  `json:"lineStep"`
 	Confidence          float64                  `json:"confidence"`
 	IndividualEstimates []IndividualFontEstimate `json:"individualEstimates"`
+	VisibleInkBox       *ocr.OCRBox              `json:"visibleInkBox,omitempty"`
+	BeforeInkFontSize   float64                  `json:"beforeInkFontSize,omitempty"`
 }
 
 type IndividualFontEstimate struct {
