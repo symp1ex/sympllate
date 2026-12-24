@@ -101,6 +101,87 @@ func TestDetectorRejectsThinRuleComponents(t *testing.T) {
 	}
 }
 
+func TestDetectorRescoresSkewedLine(t *testing.T) {
+	t.Parallel()
+	const width, height = 192, 96
+	transform := detectorTransform{SourceWidth: width, SourceHeight: height, InputWidth: width, InputHeight: height}
+	config := detectorConfig{Threshold: .3, BoxThreshold: .6, UnclipRatio: 1.5}
+
+	horizontal := make([]float32, width*height)
+	for y := 10; y < 16; y++ {
+		for x := 8; x < 184; x++ {
+			horizontal[y*width+x] = .85
+		}
+	}
+	control := detectorRegions(horizontal, width, height, transform, config)
+	if len(control) != 1 || control[0].DetectorConfidence != float64(float32(.85)) {
+		t.Fatalf("horizontal control = %+v, want one region with its axis-aligned score", control)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		mixed      bool
+		confidence float32
+		want       int
+	}{
+		{name: "slight skew", confidence: .95, want: 1},
+		{name: "mixed", mixed: true, confidence: .95, want: 2},
+		{name: "weak skew", confidence: .5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := make([]float32, width*height)
+			if tc.mixed {
+				copy(values, horizontal)
+			}
+			for x := 8; x < 184; x++ {
+				top := 50 + (x-8)/16
+				for y := top; y < top+5; y++ {
+					values[y*width+x] = tc.confidence
+				}
+				if x%3 == 0 {
+					values[(top+2)*width+x] = .2
+				}
+			}
+			got := detectorRegions(values, width, height, transform, config)
+			if len(got) != tc.want {
+				t.Fatalf("got %d regions, want %d", len(got), tc.want)
+			}
+			if tc.mixed && got[0] != control[0] {
+				t.Fatalf("horizontal region changed: got %+v, want %+v", got[0], control[0])
+			}
+			if tc.want > 0 {
+				score := got[len(got)-1].DetectorConfidence
+				if score < float64(config.BoxThreshold) || score >= float64(tc.confidence) {
+					t.Fatalf("skewed score = %f, want a passing average that includes low probabilities", score)
+				}
+			}
+		})
+	}
+}
+
+func TestDetectorRejectsSkewedNonTextComponents(t *testing.T) {
+	t.Parallel()
+	const width, height = 96, 64
+	transform := detectorTransform{SourceWidth: width, SourceHeight: height, InputWidth: width, InputHeight: height}
+	config := detectorConfig{Threshold: .3, BoxThreshold: .6, UnclipRatio: 1.5}
+	values := make([]float32, width*height)
+	for x := 8; x < 80; x++ {
+		y := 5 + (x-8)/2
+		values[y*width+x] = .95
+		values[(y+1)*width+x] = .95
+	}
+	for y := 34; y < 58; y++ {
+		for x := 8; x < 32; x++ {
+			if abs(x+y-66) <= 9 && abs(x-y+26) <= 5 {
+				values[y*width+x] = .95
+			}
+		}
+	}
+	if regions := detectorRegions(values, width, height, transform, config); len(regions) != 0 {
+		t.Fatalf("thin rule or compact blob produced OCR regions: %+v", regions)
+	}
+}
+
 func TestReadingOrderDeterministic(t *testing.T) {
 	t.Parallel()
 	regions := []paddleRegion{{Box: OCRBox{X: 100, Y: 52, Width: 20, Height: 20}}, {Box: OCRBox{X: 40, Y: 100, Width: 20, Height: 20}}, {Box: OCRBox{X: 10, Y: 50, Width: 20, Height: 22}}}

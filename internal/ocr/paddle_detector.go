@@ -75,11 +75,14 @@ func detectorRegions(probabilities []float32, width, height int, transform detec
 			}
 			pixels := detectorComponent(probabilities, visited, width, height, x, y, config.Threshold)
 			componentWidth, componentHeight := detectorComponentSize(pixels)
-			if componentWidth < 3 || componentHeight < 3 {
+			if len(pixels) < 3 || componentWidth < 3 || componentHeight < 3 {
 				continue
 			}
 			score := detectorBoxScore(probabilities, width, height, pixels)
-			if len(pixels) < 3 || score < config.BoxThreshold {
+			if score < config.BoxThreshold {
+				score = detectorSkewedBoxScore(probabilities, width, height, pixels, componentWidth*componentHeight)
+			}
+			if score < config.BoxThreshold {
 				continue
 			}
 			polygon := componentQuad(pixels, float64(transform.InputWidth)/float64(width), float64(transform.InputHeight)/float64(height), config.UnclipRatio)
@@ -138,6 +141,39 @@ func detectorBoxScore(values []float32, width, height int, pixels []detectorPixe
 	count := 0
 	for y := clamp(minY, 0, height-1); y <= clamp(maxY, 0, height-1); y++ {
 		for x := clamp(minX, 0, width-1); x <= clamp(maxX, 0, width-1); x++ {
+			total += float64(values[y*width+x])
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return float32(total / float64(count))
+}
+
+func detectorSkewedBoxScore(values []float32, width, height int, pixels []detectorPixel, axisArea int) float32 {
+	polygon := componentQuad(pixels, 1, 1, 0)
+	// Include the endpoint pixels when comparing the two box sizes.
+	u := distance(polygon[0], polygon[1]) + 1
+	v := distance(polygon[0], polygon[3]) + 1
+	short, long := math.Min(u, v), math.Max(u, v)
+	if short < 3 || long < 3*short || u*v > .8*float64(axisArea) {
+		return 0
+	}
+
+	bounds := polygonBox(polygon, width, height)
+	const edgeTolerance = 1e-9
+	var total float64
+	count := 0
+	for y := bounds.Y; y < bounds.Y+bounds.Height; y++ {
+		for x := bounds.X; x < bounds.X+bounds.Width; x++ {
+			center := paddlePoint{X: float64(x) + .5, Y: float64(y) + .5}
+			if cross(polygon[0], polygon[1], center) < -edgeTolerance ||
+				cross(polygon[1], polygon[2], center) < -edgeTolerance ||
+				cross(polygon[2], polygon[3], center) < -edgeTolerance ||
+				cross(polygon[3], polygon[0], center) < -edgeTolerance {
+				continue
+			}
 			total += float64(values[y*width+x])
 			count++
 		}
