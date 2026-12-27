@@ -35,7 +35,7 @@ import (
 )
 
 var errRestartRequested = errors.New("application restart requested")
-var version = "0.5.0.4"
+var version = "0.5.1.0"
 var debugMode = flag.Bool("debug", false, "enable experimental application features")
 
 func main() {

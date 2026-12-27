@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cancelWordBatch, openWordBatchResults, openWordBatchWindow, pollWordBatch, selectWordBatchFiles, startWordBatch } from '../src/wordBatchApi.ts'
+import { cancelWordBatch, openWordBatchResults, openWordBatchWindow, pollWordBatch, selectWordBatchFiles, startWordBatch, txtEncodings } from '../src/wordBatchApi.ts'
 import type { WordBatchRequest, WordBatchStatus } from '../src/wordBatchApi.ts'
 
 test('Word batch uses native selection and keeps image translation an explicit option', async () => {
@@ -21,6 +21,23 @@ test('Word batch uses native selection and keeps image translation an explicit o
   await cancelWordBatch('word-1')
   await openWordBatchResults('word-1')
   assert.deepEqual(calls, ['window', request, { ...request, translateImages: true }, ['cancel', 'word-1'], ['results', 'word-1']])
+})
+
+test('file batch offers Auto and all explicit TXT encodings and sends the chosen value', async () => {
+  assert.deepEqual(txtEncodings.map(({ label }) => label), [
+    'Auto', 'UTF-8', 'UTF-16 LE', 'UTF-16 BE', 'Windows-1251', 'Windows-1252', 'CP866', 'KOI8-R',
+  ])
+  const calls: WordBatchRequest[] = []
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    SelectWordBatchFiles: async () => ({ id: 'mixed', files: ['one.txt', 'two.doc', 'three.docx'] }),
+    StartWordBatch: async (request: WordBatchRequest) => { calls.push(request); return 'word-2' },
+  } })
+  const selection = await selectWordBatchFiles()
+  assert.deepEqual(selection.files, ['one.txt', 'two.doc', 'three.docx'])
+  const request = { selectionId: selection.id, source: 'en', target: 'ru', translateImages: true }
+  await startWordBatch({ ...request, txtEncoding: 'auto' })
+  await startWordBatch({ ...request, txtEncoding: 'koi8-r' })
+  assert.deepEqual(calls, [{ ...request, txtEncoding: 'auto' }, { ...request, txtEncoding: 'koi8-r' }])
 })
 
 test('Word batch polls through document-local failures and then stops', async () => {

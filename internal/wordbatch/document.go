@@ -29,16 +29,22 @@ type processor struct {
 
 func (p processor) process(ctx context.Context, input, directory string, request Request, stage func(string)) (string, []string, error) {
 	stage("read")
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	file, err := os.Open(input)
 	if err != nil {
-		return "", nil, errors.New("cannot open the selected document")
+		return "", nil, errors.New("cannot open the selected file")
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", nil, errors.New("the selected document must be a regular file")
+		return "", nil, errors.New("the selected path must be a regular file")
 	}
-	if strings.EqualFold(filepath.Ext(input), ".doc") {
+	switch strings.ToLower(filepath.Ext(input)) {
+	case ".txt":
+		return p.processTXT(ctx, file, info.Size(), directory, request, stage)
+	case ".doc":
 		stage("convert")
 		if info.Size() > maxDocBytes {
 			return "", nil, fmt.Errorf("DOC exceeds the %d MiB file limit", maxDocBytes/bytesPerMiB)
@@ -68,7 +74,12 @@ func (p processor) process(ctx context.Context, input, directory string, request
 		}
 	}
 	stage("save")
-	name, err := publish(ctx, pkg, directory, filepath.Base(input), replacements)
+	name, err := publish(ctx, directory, filepath.Base(input), ".docx", func(file io.Writer) error {
+		if err := pkg.write(ctx, &limitedOutput{file: file, remaining: maxDocxBytes}, replacements); err != nil {
+			return errors.New("cannot assemble translated DOCX within the output limits")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", nil, err
 	}
@@ -242,41 +253,48 @@ func (p processor) translateImages(ctx context.Context, pkg *documentPackage, re
 	return warnings, ctx.Err()
 }
 
-func publish(ctx context.Context, pkg *documentPackage, directory, sourceName string, replacements map[string][]byte) (string, error) {
+func publish(ctx context.Context, directory, sourceName, extension string, write func(io.Writer) error) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	format := strings.ToUpper(extension[1:])
 	file, err := os.CreateTemp(directory, ".word-*.tmp")
 	if err != nil {
-		return "", errors.New("cannot create temporary DOCX output")
+		return "", fmt.Errorf("cannot create temporary %s output", format)
 	}
 	defer os.Remove(file.Name())
-	if err := pkg.write(ctx, &limitedOutput{file: file, remaining: maxDocxBytes}, replacements); err != nil {
-		_ = file.Close()
-		return "", errors.New("cannot assemble translated DOCX within the output limits")
+	defer file.Close()
+	writeErr := write(file)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if writeErr != nil {
+		return "", writeErr
 	}
 	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return "", errors.New("cannot flush translated DOCX")
+		return "", fmt.Errorf("cannot flush translated %s", format)
 	}
 	if err := file.Close(); err != nil {
-		return "", errors.New("cannot close translated DOCX")
+		return "", fmt.Errorf("cannot close translated %s", format)
 	}
 	stem := strings.TrimSuffix(sourceName, filepath.Ext(sourceName))
 	for suffix := 1; suffix <= maxSelectionFiles*2; suffix++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		name := stem + ".docx"
+		name := stem + extension
 		if suffix > 1 {
-			name = fmt.Sprintf("%s_%d.docx", stem, suffix)
+			name = fmt.Sprintf("%s_%d%s", stem, suffix, extension)
 		}
 		err = commitFile(file.Name(), filepath.Join(directory, name))
 		if err == nil {
 			return name, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", errors.New("cannot publish translated DOCX; check the output directory")
+			return "", fmt.Errorf("cannot publish translated %s; check the output directory", format)
 		}
 	}
-	return "", errors.New("no unused name for translated DOCX")
+	return "", fmt.Errorf("no unused name for translated %s", format)
 }
 
 type limitedOutput struct {

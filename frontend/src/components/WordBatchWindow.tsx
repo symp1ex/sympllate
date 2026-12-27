@@ -2,17 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import type { ClientConfig, Language } from '../api'
 import { errorMessage } from '../api'
 import { defaultConcreteSource, nonCollidingTarget } from '../languageDefaults'
-import { cancelWordBatch, openWordBatchResults, pollWordBatch, selectWordBatchFiles, startWordBatch } from '../wordBatchApi'
-import type { WordBatchStatus, WordFileStatus, WordSelection } from '../wordBatchApi'
+import { cancelWordBatch, openWordBatchResults, pollWordBatch, selectWordBatchFiles, startWordBatch, txtEncodings } from '../wordBatchApi'
+import type { TXTEncoding, WordBatchStatus, WordFileStatus, WordSelection } from '../wordBatchApi'
 import { ErrorMessage } from './ErrorMessage'
 import { LanguageSelect } from './LanguageSelect'
 
 const stageLabels: Record<NonNullable<WordFileStatus['stage']>, string> = {
   read: 'Reading file',
+  decode: 'Decoding TXT',
   convert: 'Converting DOC',
   translate: 'Translating text',
   images: 'Translating images',
-  save: 'Saving DOCX',
+  save: 'Saving file',
 }
 
 const fileLabels: Record<WordFileStatus['state'], string> = {
@@ -35,6 +36,7 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
   const [source, setSource] = useState(() => defaultConcreteSource(languages, pair.second))
   const [target, setTarget] = useState(() => nonCollidingTarget(source, pair.first, pair.first, pair.second))
   const [translateImages, setTranslateImages] = useState(false)
+  const [txtEncoding, setTxtEncoding] = useState<TXTEncoding>('auto')
   const [selection, setSelection] = useState<WordSelection | null>(null)
   const [status, setStatus] = useState<WordBatchStatus | null>(null)
   const [working, setWorking] = useState(false)
@@ -91,7 +93,7 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
     setCancelling(false)
     setPollFailed(false)
     try {
-      const id = await startWordBatch({ selectionId: selection.id, source, target, translateImages })
+      const id = await startWordBatch({ selectionId: selection.id, source, target, translateImages, txtEncoding })
       if (!mounted.current) return
       setStatus({ id, state: 'processing', processed: 0, files: selection.files.map((name) => ({ name, state: 'pending' })) })
       setSelection(null)
@@ -124,10 +126,21 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
       <section className="batch-panel" aria-label="Batch file translation">
         <div className="batch-heading-row">
           <button type="button" disabled={disabled} onClick={() => void choose()}>Select files</button>
-          <label className="batch-debug">
-            <input type="checkbox" checked={translateImages} disabled={disabled} onChange={(event) => setTranslateImages(event.target.checked)} />
-            Translate images in documents
-          </label>
+          <div className="batch-options">
+            <label className="batch-debug">
+              <input type="checkbox" checked={translateImages} disabled={disabled} onChange={(event) => setTranslateImages(event.target.checked)} />
+              Translate images in documents
+            </label>
+            <label className="language-select">
+              <span>TXT encoding</span>
+              <select value={txtEncoding} disabled={disabled} onChange={(event) => {
+                const encoding = txtEncodings.find(({ value }) => value === event.target.value)
+                if (encoding) setTxtEncoding(encoding.value)
+              }}>
+                {txtEncodings.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
+              </select>
+            </label>
+          </div>
         </div>
         <div className="batch-language-row">
           <LanguageSelect id="word-source" label="Source language" value={source} languages={languages} allowAuto={false} disabled={disabled}

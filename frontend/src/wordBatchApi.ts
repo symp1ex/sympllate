@@ -1,16 +1,30 @@
 export type WordSelection = { id: string; files: string[] | null }
 
+export const txtEncodings = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'utf-8', label: 'UTF-8' },
+  { value: 'utf-16le', label: 'UTF-16 LE' },
+  { value: 'utf-16be', label: 'UTF-16 BE' },
+  { value: 'windows-1251', label: 'Windows-1251' },
+  { value: 'windows-1252', label: 'Windows-1252' },
+  { value: 'cp866', label: 'CP866' },
+  { value: 'koi8-r', label: 'KOI8-R' },
+] as const
+
+export type TXTEncoding = typeof txtEncodings[number]['value']
+
 export type WordBatchRequest = {
   selectionId: string
   source: string
   target: string
   translateImages: boolean
+  txtEncoding?: TXTEncoding
 }
 
 export type WordFileStatus = {
   name: string
   state: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
-  stage?: 'read' | 'convert' | 'translate' | 'images' | 'save'
+  stage?: 'read' | 'decode' | 'convert' | 'translate' | 'images' | 'save'
   output?: string
   error?: string
   warnings?: string[]

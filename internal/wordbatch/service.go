@@ -26,6 +26,7 @@ type Request struct {
 	Source          string `json:"source"`
 	Target          string `json:"target"`
 	TranslateImages bool   `json:"translateImages"`
+	TXTEncoding     string `json:"txtEncoding,omitempty"`
 }
 
 type FileStatus struct {
@@ -83,8 +84,8 @@ func (s *Service) SelectFiles(paths []string) (Selection, error) {
 	seen := make(map[string]bool)
 	for _, name := range paths {
 		ext := strings.ToLower(filepath.Ext(name))
-		if !filepath.IsAbs(name) || (ext != ".doc" && ext != ".docx") {
-			return Selection{}, errors.New("select files with the .doc or .docx extension")
+		if !filepath.IsAbs(name) || (ext != ".doc" && ext != ".docx" && ext != ".txt") {
+			return Selection{}, errors.New("select files with the .doc, .docx, or .txt extension")
 		}
 		name = filepath.Clean(name)
 		key := strings.ToLower(name)
@@ -110,6 +111,12 @@ func (s *Service) Start(ctx context.Context, request Request) (string, error) {
 	if strings.EqualFold(request.Source, "auto") {
 		return "", errors.New("select a source language for file translation")
 	}
+	if request.TXTEncoding == "" {
+		request.TXTEncoding = "auto"
+	}
+	if request.TXTEncoding != "auto" && request.TXTEncoding != "utf-8" && txtCodec(request.TXTEncoding) == nil {
+		return "", errors.New("select a supported TXT encoding")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
@@ -131,7 +138,7 @@ func (s *Service) Start(ctx context.Context, request Request) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	s.job, s.cancel, s.directory = job, cancel, ""
 	s.wg.Add(1)
-	s.log.Infof("Word batch started: id=%s files=%d source=%s target=%s images=%t", id, len(paths), request.Source, request.Target, request.TranslateImages)
+	s.log.Infof("Word batch started: id=%s files=%d source=%s target=%s images=%t txt_encoding=%s", id, len(paths), request.Source, request.Target, request.TranslateImages, request.TXTEncoding)
 	go s.run(ctx, id, request, paths)
 	return id, nil
 }
@@ -230,7 +237,11 @@ func (s *Service) run(ctx context.Context, id string, request Request, paths []s
 			s.log.Warnf("Word batch file failed: id=%s index=%d stage=%s error=%v", id, i+1, stage, err)
 		}
 		if len(warnings) > 0 {
-			s.log.Warnf("Word batch image warnings: id=%s index=%d warnings=%v", id, i+1, warnings)
+			if strings.EqualFold(filepath.Ext(input), ".txt") {
+				s.log.Warnf("Word batch TXT saved as UTF-8: id=%s index=%d", id, i+1)
+			} else {
+				s.log.Warnf("Word batch image warnings: id=%s index=%d warnings=%v", id, i+1, warnings)
+			}
 		}
 	}
 	if outputs == 0 && directory != "" {
