@@ -76,7 +76,7 @@ func (s *Service) SelectFiles(paths []string) (Selection, error) {
 		return Selection{}, nil
 	}
 	if len(paths) > maxSelectionFiles {
-		return Selection{}, errors.New("select up to 100 Word documents at a time")
+		return Selection{}, errors.New("select up to 100 files at a time")
 	}
 	selection := Selection{ID: rand.Text(), Files: make([]string, 0, len(paths))}
 	cleaned := make([]string, 0, len(paths))
@@ -84,7 +84,7 @@ func (s *Service) SelectFiles(paths []string) (Selection, error) {
 	for _, name := range paths {
 		ext := strings.ToLower(filepath.Ext(name))
 		if !filepath.IsAbs(name) || (ext != ".doc" && ext != ".docx") {
-			return Selection{}, errors.New("select Word documents with the .doc or .docx extension")
+			return Selection{}, errors.New("select files with the .doc or .docx extension")
 		}
 		name = filepath.Clean(name)
 		key := strings.ToLower(name)
@@ -97,7 +97,7 @@ func (s *Service) SelectFiles(paths []string) (Selection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return Selection{}, errors.New("Word batch service is shutting down")
+		return Selection{}, errors.New("file translation service is shutting down")
 	}
 	s.selection, s.paths = selection, cleaned
 	return selection, nil
@@ -108,18 +108,18 @@ func (s *Service) Start(ctx context.Context, request Request) (string, error) {
 		return "", err
 	}
 	if strings.EqualFold(request.Source, "auto") {
-		return "", errors.New("select an explicit source language for Word documents")
+		return "", errors.New("select a source language for file translation")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
-		return "", errors.New("Word batch service is shutting down")
+		return "", errors.New("file translation service is shutting down")
 	}
 	if s.cancel != nil {
-		return "", errors.New("another Word batch is already running")
+		return "", errors.New("another file batch is already running")
 	}
 	if request.SelectionID == "" || request.SelectionID != s.selection.ID {
-		return "", errors.New("select Word documents before starting the batch")
+		return "", errors.New("select files before starting the batch")
 	}
 	id := "word-" + rand.Text()
 	job := Status{ID: id, State: "processing", Files: make([]FileStatus, len(s.paths))}
@@ -140,7 +140,7 @@ func (s *Service) Status(id string) (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || id != s.job.ID {
-		return Status{}, errors.New("Word batch was not found")
+		return Status{}, errors.New("file batch was not found")
 	}
 	status := s.job
 	status.Files = append([]FileStatus(nil), s.job.Files...)
@@ -151,7 +151,7 @@ func (s *Service) Cancel(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || id != s.job.ID {
-		return errors.New("Word batch was not found")
+		return errors.New("file batch was not found")
 	}
 	if s.cancel != nil {
 		s.cancel()
@@ -163,14 +163,14 @@ func (s *Service) ResultsDirectory(id string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || id != s.job.ID || s.directory == "" {
-		return "", errors.New("no translated Word documents are available")
+		return "", errors.New("no translated files are available")
 	}
 	for _, file := range s.job.Files {
 		if file.Output != "" {
 			return s.directory, nil
 		}
 	}
-	return "", errors.New("no translated Word documents are available")
+	return "", errors.New("no translated files are available")
 }
 
 func (s *Service) Close() {
@@ -265,7 +265,7 @@ func (s *Service) makeOutputDirectory(id string) (string, error) {
 	}
 	directory := filepath.Join(s.outputRoot, id)
 	if err := os.Mkdir(directory, 0o700); err != nil {
-		return "", errors.New("cannot create the Word batch results folder")
+		return "", errors.New("cannot create the file batch results folder")
 	}
 	return directory, nil
 }

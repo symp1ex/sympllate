@@ -98,7 +98,7 @@ func (p processor) translateStories(ctx context.Context, pkg *documentPackage, r
 		}
 		target, ok := rel.part(pkg.main)
 		if !ok || pkg.entries[target] == nil {
-			return nil, nil, nil, errors.New("invalid Word story relationship")
+			return nil, nil, nil, errors.New("invalid DOCX story relationship")
 		}
 		if !seen[target] {
 			seen[target] = true
@@ -169,10 +169,10 @@ func (p processor) translateStory(ctx context.Context, story *story, request Req
 			return nil, ctx.Err()
 		}
 		// Provider errors can contain excerpts of its input or response.
-		return nil, errors.New("the translation provider could not translate the Word text")
+		return nil, errors.New("the translation provider could not translate the document text")
 	}
 	if len(results) != len(blocks) {
-		return nil, errors.New("the translation provider did not return all Word text blocks")
+		return nil, errors.New("the translation provider did not return all document text blocks")
 	}
 	translated := make(map[string]string, len(results))
 	for _, result := range results {

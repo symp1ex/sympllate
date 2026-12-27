@@ -219,7 +219,7 @@ func (m *MainWindow) run() {
 		wordWindow := m.wordWindow
 		m.mu.Unlock()
 		if wordWindow == nil {
-			return errors.New("Word batch window is unavailable")
+			return errors.New("File translation window is unavailable")
 		}
 		return wordWindow.Open()
 	}); err != nil {

@@ -69,26 +69,26 @@ func (s *story) parse(ctx context.Context, index int, findImages bool) error {
 		token, err := decoder.Token()
 		if err == io.EOF {
 			if roots != 1 {
-				return errors.New("missing Word XML root")
+				return errors.New("missing DOCX XML root")
 			}
 			return nil
 		}
 		if err != nil {
-			return errors.New("invalid Word XML")
+			return errors.New("invalid DOCX XML")
 		}
 		switch value := token.(type) {
 		case xml.Directive:
-			return errors.New("XML directives are unsupported in Word documents")
+			return errors.New("XML directives are unsupported in DOCX documents")
 		case xml.StartElement:
 			depth++
 			if depth == 1 {
 				roots++
 				if roots != 1 || !isWord(value.Name) || value.Name.Local != s.root {
-					return errors.New("unexpected Word XML root")
+					return errors.New("unexpected DOCX XML root")
 				}
 			}
 			if depth > maxXMLDepth {
-				return errors.New("Word XML exceeds the nesting limit")
+				return errors.New("DOCX XML exceeds the nesting limit")
 			}
 			if findImages {
 				if id := imageRelationshipID(value); id != "" {
@@ -132,7 +132,7 @@ func (s *story) parse(ctx context.Context, index int, findImages bool) error {
 			}
 		}
 		if len(s.blocks) > maxTextBlocks {
-			return errors.New("Word part contains too many text blocks")
+			return errors.New("DOCX part contains too many text blocks")
 		}
 	}
 }
@@ -147,7 +147,7 @@ func readTextSpan(decoder *xml.Decoder, start, content int, space string, empty 
 		end := int(decoder.InputOffset())
 		token, err := decoder.Token()
 		if err != nil {
-			return textSpan{}, errors.New("invalid Word text run")
+			return textSpan{}, errors.New("invalid DOCX text run")
 		}
 		switch value := token.(type) {
 		case xml.CharData:
@@ -158,7 +158,7 @@ func readTextSpan(decoder *xml.Decoder, start, content int, space string, empty 
 			}
 			return textSpan{start: start, content: content, end: end, text: text.String(), space: space}, nil
 		default:
-			return textSpan{}, errors.New("unsupported markup inside a Word text run")
+			return textSpan{}, errors.New("unsupported markup inside a DOCX text run")
 		}
 	}
 }
@@ -197,7 +197,7 @@ func (s *story) write(ctx context.Context, translated map[string]string) ([]byte
 		}
 		value := strings.TrimSpace(translated[block.ID])
 		if value == "" || !validXMLText(value) {
-			return nil, errors.New("provider returned empty or invalid Word text")
+			return nil, errors.New("provider returned empty or invalid text")
 		}
 		value = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(value)
 		if value == block.Text {
@@ -227,14 +227,14 @@ func (s *story) write(ctx context.Context, translated map[string]string) ([]byte
 				return nil, err
 			}
 			if output.Len() > maxStoryBytes {
-				return nil, errors.New("translated Word XML exceeds its size limit")
+				return nil, errors.New("translated DOCX XML exceeds its size limit")
 			}
 			position, previous = next, span.end
 		}
 	}
 	output.Write(s.data[previous:])
 	if output.Len() > maxStoryBytes {
-		return nil, errors.New("translated Word XML exceeds its size limit")
+		return nil, errors.New("translated DOCX XML exceeds its size limit")
 	}
 	return output.Bytes(), nil
 }

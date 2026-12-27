@@ -31,7 +31,7 @@ func NewWordBatchWindow(ctx context.Context, cfg config.Config, service *app.Ser
 	word := &WordBatchWindow{cancel: cancel}
 	word.batchWindow = batchWindow{
 		cfg: cfg, service: service, clip: clip, popup: popup,
-		mode: "word", title: "Batch Word Translation", feature: "Word", logLabel: "Word batch",
+		mode: "word", title: "Batch File Translation", feature: "File translation", logLabel: "Word batch",
 		bind: func(w webview.WebView, hwnd uintptr) error {
 			return bindWordBatch(ctx, w, batch, func() (wordbatch.Selection, error) {
 				return word.selectFiles(ctx, hwnd, batch)
@@ -72,7 +72,7 @@ func onWordPickerMessage(hwnd, message, _, param uintptr) uintptr {
 
 func (w *WordBatchWindow) selectFiles(ctx context.Context, hwnd uintptr, batch *wordbatch.Service) (wordbatch.Selection, error) {
 	if !w.picker.TryLock() {
-		return wordbatch.Selection{}, errors.New("the Word file dialog is already open")
+		return wordbatch.Selection{}, errors.New("the file selection dialog is already open")
 	}
 	defer w.picker.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -83,7 +83,7 @@ func (w *WordBatchWindow) selectFiles(ctx context.Context, hwnd uintptr, batch *
 		stop = context.AfterFunc(ctx, func() { chromePostMessage.Call(dialog, chromeWMClose, 0, 0) })
 	})
 	defer activeWordPickers.Delete(hwnd)
-	paths, cancelled, err := selectBatchFilesWithHook(hwnd, "Word documents (*.doc;*.docx)\x00*.doc;*.docx\x00", "Select Word documents", "Word", wordPickerHook)
+	paths, cancelled, err := selectBatchFilesWithHook(hwnd, "Supported files (*.doc;*.docx)\x00*.doc;*.docx\x00", "Select files", "batch", wordPickerHook)
 	if stop != nil {
 		stop()
 	}
@@ -113,7 +113,7 @@ func bindWordBatch(ctx context.Context, w webview.WebView, service *wordbatch.Se
 			}
 			cmd := exec.Command(explorer, directory)
 			if err := cmd.Start(); err != nil {
-				return errors.New("cannot open Word results in Windows Explorer")
+				return errors.New("cannot open the results folder in Windows Explorer")
 			}
 			return cmd.Process.Release()
 		}},

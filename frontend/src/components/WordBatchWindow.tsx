@@ -8,7 +8,7 @@ import { ErrorMessage } from './ErrorMessage'
 import { LanguageSelect } from './LanguageSelect'
 
 const stageLabels: Record<NonNullable<WordFileStatus['stage']>, string> = {
-  read: 'Reading document',
+  read: 'Reading file',
   convert: 'Converting DOC',
   translate: 'Translating text',
   images: 'Translating images',
@@ -121,12 +121,12 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
   const files: WordFileStatus[] = status?.files ?? selection?.files?.map((name) => ({ name, state: 'pending' })) ?? []
   return (
     <main className="batch-window-shell">
-      <section className="batch-panel" aria-label="Batch Word translation">
+      <section className="batch-panel" aria-label="Batch file translation">
         <div className="batch-heading-row">
-          <button type="button" disabled={disabled} onClick={() => void choose()}>Select Word documents</button>
+          <button type="button" disabled={disabled} onClick={() => void choose()}>Select files</button>
           <label className="batch-debug">
             <input type="checkbox" checked={translateImages} disabled={disabled} onChange={(event) => setTranslateImages(event.target.checked)} />
-            Переводить изображения в документах
+            Translate images in documents
           </label>
         </div>
         <div className="batch-language-row">
@@ -139,12 +139,12 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
         </div>
         {status && <div className="batch-status">
           <div role="status"><strong>{batchLabels[status.state]}</strong><span>{status.processed} of {files.length}</span></div>
-          <progress aria-label="Documents processed" value={status.processed} max={files.length} />
+          <progress aria-label="Files processed" value={status.processed} max={files.length} />
           {files.some((file) => file.output) && <div><button type="button" onClick={() => void openResults()}>Open results folder</button></div>}
         </div>}
         {pollFailed && activeID && <button type="button" onClick={() => { setError(''); setPollFailed(false); setPollRetry((value) => value + 1) }}>Retry progress</button>}
         {error && <ErrorMessage message={error} />}
-        {files.length > 0 && <ul aria-label="Word documents">
+        {files.length > 0 && <ul aria-label="Selected files">
           {files.map((file, index) => <li key={`${index}:${file.name}`}>
             <strong>{file.name}</strong> · {file.stage ? stageLabels[file.stage] : fileLabels[file.state]}
             {file.output && <div>Result: {file.output}</div>}

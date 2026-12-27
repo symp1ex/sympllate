@@ -26,7 +26,7 @@ const windowTitles: Record<Props['mode'], string> = {
   main: 'Sympllate',
   popup: 'Quick Translation',
   batch: 'Batch Image Translation',
-  word: 'Batch Word Translation',
+  word: 'Batch File Translation',
 }
 
 export function WindowChrome({ children, mode, onSettings, lockContentOverflow = false }: Props) {

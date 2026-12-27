@@ -119,7 +119,7 @@ func (p *documentPackage) checkContentTypes(ctx context.Context) error {
 		kind := attr(start, "", "ContentType")
 		lower := strings.ToLower(kind)
 		if strings.Contains(lower, "macroenabled") || strings.Contains(lower, "vbaproject") || strings.Contains(lower, "digital-signature") {
-			return errors.New("macro-enabled and digitally signed Word packages are unsupported")
+			return errors.New("macro-enabled and digitally signed packages are unsupported")
 		}
 		if start.Name.Local == "Override" && attr(start, "", "PartName") == "/"+p.main {
 			main = kind == mainDocumentType
@@ -130,7 +130,7 @@ func (p *documentPackage) checkContentTypes(ctx context.Context) error {
 		return err
 	}
 	if !main {
-		return errors.New("the package is not a Word DOCX document")
+		return errors.New("the package is not a supported DOCX document")
 	}
 	return nil
 }
