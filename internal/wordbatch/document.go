@@ -41,7 +41,7 @@ func (p processor) process(ctx context.Context, input, directory string, request
 	if strings.EqualFold(filepath.Ext(input), ".doc") {
 		stage("convert")
 		if info.Size() > maxDocBytes {
-			return "", nil, errors.New("DOC exceeds the 32 MiB file limit")
+			return "", nil, fmt.Errorf("DOC exceeds the %d MiB file limit", maxDocBytes/bytesPerMiB)
 		}
 		converted, cleanup, err := p.convert(ctx, file)
 		if err != nil {

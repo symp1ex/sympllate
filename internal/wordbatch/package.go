@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -15,12 +16,13 @@ import (
 )
 
 const (
-	maxDocBytes      = 32 << 20
-	maxDocxBytes     = 64 << 20
-	maxExpandedBytes = 256 << 20
-	maxPartBytes     = 32 << 20
-	maxStoryBytes    = 16 << 20
-	maxMetadataBytes = 2 << 20
+	bytesPerMiB      = 1 << 20
+	maxDocBytes      = 64 * bytesPerMiB
+	maxDocxBytes     = 128 * bytesPerMiB
+	maxExpandedBytes = 512 * bytesPerMiB
+	maxPartBytes     = 64 * bytesPerMiB
+	maxStoryBytes    = 32 * bytesPerMiB
+	maxMetadataBytes = 4 * bytesPerMiB
 	maxPackageParts  = 4096
 	maxXMLDepth      = 128
 
@@ -55,7 +57,7 @@ func readPackage(ctx context.Context, file *os.File) (*documentPackage, error) {
 		return nil, errors.New("cannot read document file")
 	}
 	if info.Size() > maxDocxBytes {
-		return nil, errors.New("DOCX exceeds the 64 MiB file limit")
+		return nil, fmt.Errorf("DOCX exceeds the %d MiB file limit", maxDocxBytes/bytesPerMiB)
 	}
 	reader, err := zip.NewReader(file, info.Size())
 	if err != nil || len(reader.File) > maxPackageParts {

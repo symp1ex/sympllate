@@ -11,7 +11,7 @@ if (args.Length != 2)
 try
 {
     using var input = File.OpenRead(args[0]);
-    if (input.Length > 32L * 1024 * 1024)
+    if (input.Length > 64L * 1024 * 1024)
         return 2;
 
     Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -31,7 +31,7 @@ catch (Exception)
 
 sealed class BoundedOutput(string path) : FileStream(path, FileMode.CreateNew, FileAccess.Write)
 {
-    private const long MaxBytes = 64L * 1024 * 1024;
+    private const long MaxBytes = 128L * 1024 * 1024;
 
     public override void Write(byte[] buffer, int offset, int count)
     {

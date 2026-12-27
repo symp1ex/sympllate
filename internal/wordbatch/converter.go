@@ -90,7 +90,7 @@ func stageConversionInput(ctx context.Context, input *os.File, path string) erro
 		return errors.New("cannot copy the selected DOC for conversion")
 	}
 	if size > maxDocBytes {
-		return errors.New("DOC exceeds the 32 MiB file limit")
+		return fmt.Errorf("DOC exceeds the %d MiB file limit", maxDocBytes/bytesPerMiB)
 	}
 	return nil
 }

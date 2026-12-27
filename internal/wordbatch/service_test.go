@@ -243,6 +243,37 @@ func TestWordDocumentRejectsUnsafePackages(t *testing.T) {
 	}
 }
 
+func TestWordDocumentFileSizeLimits(t *testing.T) {
+	worker := processor{convert: func(context.Context, *os.File) (*os.File, func(), error) {
+		return nil, nil, errors.New("converter reached")
+	}}
+	for _, test := range []struct {
+		name, extension string
+		size            int64
+		wantError       string
+	}{
+		{"DOC at limit", ".doc", 64 << 20, "converter reached"},
+		{"DOC over limit", ".doc", (64 << 20) + 1, "DOC exceeds the 64 MiB file limit"},
+		{"DOCX at limit", ".docx", 128 << 20, "invalid DOCX archive or too many package parts"},
+		{"DOCX over limit", ".docx", (128 << 20) + 1, "DOCX exceeds the 128 MiB file limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			input := filepath.Join(dir, "boundary"+test.extension)
+			writeBytes(t, input, "")
+			if err := os.Truncate(input, test.size); err != nil {
+				t.Fatal(err)
+			}
+
+			// The empty contents fail validation only after passing the size check.
+			_, _, err := worker.process(context.Background(), input, dir, Request{}, func(string) {})
+			if err == nil || err.Error() != test.wantError {
+				t.Fatalf("boundary error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+}
+
 func TestMissingDOCConverterDoesNotPublish(t *testing.T) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "legacy.doc")
