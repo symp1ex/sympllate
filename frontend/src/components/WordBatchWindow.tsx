@@ -132,6 +132,8 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
         <div className="batch-language-row">
           <LanguageSelect id="word-source" label="Source language" value={source} languages={languages} allowAuto={false} disabled={disabled}
             onChange={(next) => { setSource(next); setTarget(nonCollidingTarget(next, target, pair.first, pair.second)) }} />
+          <button className="swap" type="button" aria-label="Swap languages" disabled={disabled || !source || !target}
+            onClick={() => { setSource(target); setTarget(source) }}>⇄</button>
           <LanguageSelect id="word-target" label="Target language" value={target} languages={languages} allowAuto={false} disabled={disabled} onChange={setTarget} />
           {activeID
             ? <button type="button" disabled={cancelling} onClick={() => void cancel()}>{cancelling ? 'Cancelling…' : 'Cancel'}</button>

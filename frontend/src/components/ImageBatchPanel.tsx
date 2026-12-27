@@ -102,6 +102,8 @@ export function ImageBatchPanel({ languages, defaultSource, defaultTarget, disab
       </div>
       <div className="batch-language-row">
         <LanguageSelect id="batch-source-language" label="Source language" value={source} languages={languages} onChange={setSource} disabled={active || disabled} allowAuto={false} />
+        <button className="swap" type="button" aria-label="Swap languages" disabled={active || disabled || !source || !target}
+          onClick={() => { setSource(target); setTarget(source) }}>⇄</button>
         <LanguageSelect id="batch-target-language" label="Target language" value={target} languages={languages} onChange={setTarget} disabled={active || disabled} allowAuto={false} />
         {active
           ? <button type="button" onClick={() => void cancel()}>Cancel</button>
