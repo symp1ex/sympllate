@@ -40,15 +40,26 @@ func (s *Service) TranslateEmbedded(ctx context.Context, data []byte, extension,
 		return nil, ""
 	}
 	document, _, err := s.translatePage(ctx, prepared, page, source, target, func() {}, func(string, ...any) {})
-	if err != nil || document.Status == "partial" {
+	if err != nil {
 		return nil, "embedded image translation failed"
 	}
 	rendered, stage, err := s.renderImage(ctx, prepared, page, document, renderObserver{stage: func(string) {}})
 	if err != nil {
 		return nil, "embedded image processing failed (" + stage + ")"
 	}
-	if rendered.image == nil || len(rendered.document.SkippedBlocks) != 0 {
-		return nil, "embedded image could only be partially rendered"
+	partial := document.Status == "partial"
+	skipped := rendered.document.SkippedBlocks
+	for _, block := range skipped {
+		if block.Reason != renderReasonPassthrough {
+			partial = true
+			break
+		}
+	}
+	if rendered.image == nil {
+		if len(skipped) != 0 && !partial {
+			return nil, ""
+		}
+		return nil, "no translated text could be rendered in the embedded image"
 	}
 	directory, err := os.MkdirTemp("", "sympllate-word-image-")
 	if err != nil {
@@ -63,7 +74,9 @@ func (s *Service) TranslateEmbedded(ctx context.Context, data []byte, extension,
 	if err != nil {
 		return nil, "translated image exceeds the size limit or cannot be read"
 	}
-	if len(rendered.document.Warnings) != 0 {
+	if partial {
+		warning = "embedded image was partially translated"
+	} else if len(rendered.document.Warnings) != 0 {
 		warning = "embedded image rendered with layout or cleanup warnings"
 	}
 	return output, warning

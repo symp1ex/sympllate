@@ -53,7 +53,7 @@ func TestDOCXTextAndImageRelationships(t *testing.T) {
 			calls = append(calls, string(data))
 			switch string(data) {
 			case "shared image":
-				return []byte("translated image"), ""
+				return []byte("translated image"), "embedded image was partially translated"
 			case "no text":
 				return nil, ""
 			default:
@@ -103,7 +103,7 @@ func TestDOCXTextAndImageRelationships(t *testing.T) {
 
 	request.TranslateImages = true
 	name, warnings, err = worker.process(context.Background(), input, dir, request, func(string) {})
-	if err != nil || name != "example_2.docx" || !reflect.DeepEqual(warnings, []string{"embedded image OCR failed (1)"}) {
+	if err != nil || name != "example_2.docx" || !reflect.DeepEqual(warnings, []string{"embedded image OCR failed (1)", "embedded image was partially translated (1)"}) {
 		t.Fatalf("enabled: name=%s warnings=%v error=%v", name, warnings, err)
 	}
 	if !reflect.DeepEqual(calls, []string{"no text", "bad image", "shared image"}) {

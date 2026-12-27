@@ -223,6 +223,74 @@ func TestEmbeddedImageUsesBatchPipelineWithoutArtifacts(t *testing.T) {
 	}
 }
 
+func TestEmbeddedImageKeepsRenderedOutput(t *testing.T) {
+	dir := t.TempDir()
+	path := writeBatchImage(t, dir, "embedded.png")
+	img := decodeTestNRGBA(t, path)
+	numberBox := ocr.OCRBox{X: 150, Y: 65, Width: 25, Height: 20}
+	drawSyntheticWord(img, numberBox)
+	writeBatchNRGBA(t, dir, "embedded.png", img)
+	input, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page := translatedOCRPage()
+	number := ocr.OCRParagraph{ID: "number", Text: "42", Box: numberBox, Confidence: 99}
+	mixed := page
+	mixed.Paragraphs = append(mixed.Paragraphs, number)
+	onlyNumber := page
+	onlyNumber.Paragraphs = []ocr.OCRParagraph{number}
+	recognizer := &fakeBatchOCR{pages: []ocr.OCRPage{mixed, onlyNumber, mixed, onlyNumber}}
+	completer := &sequenceBatchCompleter{responses: []string{
+		`{"blocks":[{"id":"p1-b1-par1","text":"Перевод"},{"id":"number","text":"42"}]}`,
+		`{"blocks":[{"id":"number","text":"42"}]}`,
+		`{"blocks":[{"id":"p1-b1-par1","text":"Перевод"},{"id":"number","text":"翻译"}]}`,
+		`{"blocks":[{"id":"number","text":"翻译"}]}`,
+	}}
+	service := newBatchTestService(t, dir, recognizer, completer)
+	output, warning := service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if len(output) == 0 || bytes.Equal(input, output) {
+		t.Fatalf("embedded image discarded the rendered text: bytes=%d warning=%q", len(output), warning)
+	}
+	renderedPNG := output
+	after, err := png.Decode(bytes.NewReader(output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := numberBox.Y; y < numberBox.Y+numberBox.Height; y++ {
+		for x := numberBox.X; x < numberBox.X+numberBox.Width; x++ {
+			if color.NRGBAModel.Convert(after.At(x, y)) != img.NRGBAAt(x, y) {
+				t.Fatalf("a pixel of the passthrough block changed at (%d,%d)", x, y)
+			}
+		}
+	}
+
+	output, warning = service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if output != nil || warning != "" {
+		t.Fatalf("passthrough-only image: bytes=%d warning=%q", len(output), warning)
+	}
+
+	output, warning = service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if !bytes.Equal(output, renderedPNG) || warning != "embedded image was partially translated" {
+		t.Fatalf("unsupported glyphs: bytes=%d warning=%q", len(output), warning)
+	}
+
+	output, warning = service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if output != nil || warning != "no translated text could be rendered in the embedded image" {
+		t.Fatalf("no renderable blocks: bytes=%d warning=%q", len(output), warning)
+	}
+
+	number.Text = "Second"
+	page.Paragraphs = append(page.Paragraphs, number)
+	recognizer = &fakeBatchOCR{pages: []ocr.OCRPage{page}}
+	partialService := newBatchTestService(t, t.TempDir(), recognizer, &isolatedBatchCompleter{})
+	output, warning = partialService.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if !bytes.Equal(output, renderedPNG) || warning != "embedded image was partially translated" {
+		t.Fatalf("partially successful model response: bytes=%d warning=%q", len(output), warning)
+	}
+}
+
 func TestBatchProtocolFailureFallsBackPerBlockAndRendersPartial(t *testing.T) {
 	directory := t.TempDir()
 	path := writeBatchImage(t, directory, "partial.png")

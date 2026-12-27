@@ -14,6 +14,8 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
+const renderReasonPassthrough = "passthrough_no_translation_needed"
+
 type Renderer struct {
 	config    RenderConfig
 	fonts     *fontCache
@@ -191,7 +193,7 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 			if reason == "non_semantic_ocr_noise" {
 				decision = "non_semantic_ocr_noise"
 			}
-			if reason == "passthrough_no_translation_needed" {
+			if reason == renderReasonPassthrough {
 				decision = "passthrough"
 			}
 			if reason == "unconfirmed_ocr_fragment" || reason == "translation_precedes_ocr_recovery" {
@@ -460,7 +462,7 @@ func calculatePipelineMetrics(document RenderDocument, page ocr.OCRPage, transla
 	}
 	passthroughIDs := make(map[string]struct{})
 	for _, block := range document.SkippedBlocks {
-		if block.Reason == "passthrough_no_translation_needed" {
+		if block.Reason == renderReasonPassthrough {
 			passthroughIDs[block.ID] = struct{}{}
 		}
 	}
@@ -560,7 +562,7 @@ func initialRenderCandidateReason(paragraph ocr.OCRParagraph, block TranslatedBl
 	case paragraphNonSemanticOCRNoise(paragraph):
 		return "non_semantic_ocr_noise"
 	case translationPassthrough(paragraph.Text, block.TranslatedText):
-		return "passthrough_no_translation_needed"
+		return renderReasonPassthrough
 	default:
 		return ""
 	}
