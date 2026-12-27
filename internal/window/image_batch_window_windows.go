@@ -17,16 +17,21 @@ import (
 )
 
 const (
-	imageBatchWindowWidth  = 720
-	imageBatchWindowHeight = 540
+	batchWindowWidth  = 720
+	batchWindowHeight = 540
 )
 
-type ImageBatchWindow struct {
+type ImageBatchWindow struct{ batchWindow }
+
+type batchWindow struct {
 	cfg     config.Config
 	service *app.Service
-	batch   *imagebatch.Service
 	clip    *clipboard.Manager
 	popup   *Popup
+
+	mode, title, feature, logLabel string
+	bind                           func(webview.WebView, uintptr) error
+	preflight                      func() error
 
 	mu   sync.RWMutex
 	w    webview.WebView
@@ -35,10 +40,15 @@ type ImageBatchWindow struct {
 }
 
 func NewImageBatchWindow(cfg config.Config, service *app.Service, batch *imagebatch.Service, clip *clipboard.Manager, popup *Popup) *ImageBatchWindow {
-	return &ImageBatchWindow{cfg: cfg, service: service, batch: batch, clip: clip, popup: popup}
+	return &ImageBatchWindow{batchWindow{
+		cfg: cfg, service: service, clip: clip, popup: popup,
+		mode: "batch", title: "Batch Image Translation", feature: "Batch Images", logLabel: "image batch",
+		bind:      func(w webview.WebView, hwnd uintptr) error { return bindImageBatch(w, hwnd, batch) },
+		preflight: batch.CheckPrerequisites,
+	}}
 }
 
-func (b *ImageBatchWindow) Start() error {
+func (b *batchWindow) Start() error {
 	ready := make(chan error, 1)
 	b.mu.Lock()
 	b.done = make(chan struct{})
@@ -47,24 +57,24 @@ func (b *ImageBatchWindow) Start() error {
 	return <-ready
 }
 
-func (b *ImageBatchWindow) run(ready chan<- error) {
+func (b *batchWindow) run(ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(b.done)
 	w := webview.NewWithOptions(webview.WebViewOptions{
 		AutoFocus: true,
 		WindowOptions: webview.WindowOptions{
-			Title: "Batch Image Translation", Width: imageBatchWindowWidth, Height: imageBatchWindowHeight, Center: true,
+			Title: b.title, Width: batchWindowWidth, Height: batchWindowHeight, Center: true,
 		},
 	})
 	if w == nil {
-		ready <- errors.New("failed to create image batch WebView2 window")
+		ready <- errors.New("failed to create " + b.logLabel + " WebView2 window")
 		return
 	}
 	hwnd := uintptr(w.Window())
 	if hwnd == 0 {
 		w.Destroy()
-		ready <- errors.New("the image batch WebView2 window did not provide an HWND")
+		ready <- errors.New("the " + b.logLabel + " WebView2 window did not provide an HWND")
 		return
 	}
 	b.mu.Lock()
@@ -72,7 +82,7 @@ func (b *ImageBatchWindow) run(ready chan<- error) {
 	b.mu.Unlock()
 	icons, err := setTaskbarIcon(hwnd)
 	if err != nil {
-		logger.Sympllate.Warnf("image batch window taskbar icon was not set: %v", err)
+		logger.Sympllate.Warnf("%s window taskbar icon was not set: %v", b.logLabel, err)
 	}
 	defer func() {
 		b.mu.Lock()
@@ -81,11 +91,11 @@ func (b *ImageBatchWindow) run(ready chan<- error) {
 		w.Destroy()
 		icons.destroy()
 	}()
-	if err := bindCommon(w, "batch", b.cfg, b.service, b.clip, b.popup, b.Hide); err != nil {
+	if err := bindCommon(w, b.mode, b.cfg, b.service, b.clip, b.popup, b.Hide); err != nil {
 		ready <- err
 		return
 	}
-	if err := bindImageBatch(w, hwnd, b.batch); err != nil {
+	if err := b.bind(w, hwnd); err != nil {
 		ready <- err
 		return
 	}
@@ -108,15 +118,17 @@ func (b *ImageBatchWindow) run(ready chan<- error) {
 	w.Run()
 }
 
-func (b *ImageBatchWindow) Open() error {
-	if err := b.batch.CheckPrerequisites(); err != nil {
-		return err
+func (b *batchWindow) Open() error {
+	if b.preflight != nil {
+		if err := b.preflight(); err != nil {
+			return err
+		}
 	}
 	b.mu.RLock()
 	hwnd := b.hwnd
 	b.mu.RUnlock()
 	if hwnd == 0 {
-		return errors.New("Batch Images window is unavailable")
+		return errors.New(b.feature + " window is unavailable")
 	}
 	restoreWindowIfNeeded(hwnd)
 	showWindow.Call(hwnd, swShow)
@@ -124,7 +136,7 @@ func (b *ImageBatchWindow) Open() error {
 	return nil
 }
 
-func (b *ImageBatchWindow) Hide() {
+func (b *batchWindow) Hide() {
 	b.mu.RLock()
 	hwnd := b.hwnd
 	b.mu.RUnlock()
@@ -133,7 +145,7 @@ func (b *ImageBatchWindow) Hide() {
 	}
 }
 
-func (b *ImageBatchWindow) Close() {
+func (b *batchWindow) Close() {
 	b.mu.RLock()
 	w, done := b.w, b.done
 	b.mu.RUnlock()

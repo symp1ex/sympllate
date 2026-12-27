@@ -18,3 +18,5 @@ _ffmpeg_build/
 *.txt
 !assets/fonts/GO-FONT-LICENSE.txt
 /internal/webassets/dist/
+/tools/doc2docx/bin/
+/tools/doc2docx/obj/

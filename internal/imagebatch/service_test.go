@@ -195,6 +195,34 @@ func TestBatchNoTextSkipsModel(t *testing.T) {
 	}
 }
 
+func TestEmbeddedImageUsesBatchPipelineWithoutArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	path := writeBatchImage(t, dir, "embedded.png")
+	input, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recognizer := &fakeBatchOCR{pages: []ocr.OCRPage{translatedOCRPage(), {}}}
+	completer := &fakeBatchCompleter{}
+	service := newBatchTestService(t, dir, recognizer, completer)
+	output, warning := service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if warning != "embedded image rendered with layout or cleanup warnings" || len(output) == 0 || bytes.Equal(input, output) {
+		t.Fatalf("embedded translation: bytes=%d warning=%q", len(output), warning)
+	}
+	before, _ := png.DecodeConfig(bytes.NewReader(input))
+	after, err := png.DecodeConfig(bytes.NewReader(output))
+	if err != nil || before.Width != after.Width || before.Height != after.Height {
+		t.Fatalf("embedded image dimensions changed: %v, %v", after, err)
+	}
+	output, warning = service.TranslateEmbedded(context.Background(), input, ".png", "en", "ru")
+	if output != nil || warning != "" || completer.callCount() != 1 {
+		t.Fatalf("blank embedded image: bytes=%d warning=%q calls=%d", len(output), warning, completer.callCount())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "_output")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("embedded image created image batch artifacts: %v", err)
+	}
+}
+
 func TestBatchProtocolFailureFallsBackPerBlockAndRendersPartial(t *testing.T) {
 	directory := t.TempDir()
 	path := writeBatchImage(t, directory, "partial.png")

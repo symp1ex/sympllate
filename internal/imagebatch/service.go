@@ -32,6 +32,7 @@ type Service struct {
 	now           func() time.Time
 	openDirectory func(string) error
 	renderer      *Renderer
+	renderGate    chan struct{}
 	ffmpeg        *ffmpegAdapter
 	prerequisites Prerequisites
 
@@ -73,7 +74,7 @@ func NewService(ctx context.Context, executableDir string, recognizer Structured
 		ctx: ctx, executableDir: executableDir, ocr: recognizer, translator: structuredTranslator,
 		selections: NewSelectionStore(DefaultSelectionTTL), logger: log, now: time.Now,
 		openDirectory: openExplorer, jobs: make(map[string]*batchJob),
-		renderer: renderer, ffmpeg: newFFmpegAdapter(executableDir), prerequisites: prerequisites,
+		renderer: renderer, renderGate: make(chan struct{}, 1), ffmpeg: newFFmpegAdapter(executableDir), prerequisites: prerequisites,
 	}, nil
 }
 
@@ -289,7 +290,7 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 	report.OutputFile = relativeOutputPath(job.layout.Root, finalPath)
 	s.updateStage(job, "ocr")
 	ocrStarted := s.now()
-	page, err := s.ocr.RecognizeStructured(ocr.WithInvocationMode(ctx, "batch"), prepared.Validated, job.request.Source)
+	page, err := s.recognizePage(ctx, prepared, outputName, job.request.Source, "batch")
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return finish("cancelled", "ocr"), nil, true
@@ -299,7 +300,6 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 		_ = s.writeFailedTranslation(translationPath, outputName, job.request, "failed", safeMessage(err))
 		return finish("failed", stage), nil, false
 	}
-	page.SourceFile = outputName
 	report.OCRBackend = page.Diagnostics.Backend
 	if job.report.OCRBackend == "" {
 		job.report.OCRBackend = page.Diagnostics.Backend
@@ -336,46 +336,13 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 		s.renderDebug(ctx, job, &report, prepared.Validated.Data, page)
 		return finish("no_text", ""), nil, false
 	}
-	blocks := make([]translation.TranslationBlock, 0, len(page.Paragraphs))
-	controlLines := make(map[string][]ocr.OCRLine)
-	var controlEdges structuralEdgeMap
-	transform, transformErr := NewCoordinateTransform(prepared.Image.Bounds().Dx(), prepared.Image.Bounds().Dy(), page.Image.Width, page.Image.Height)
-	paddle := transformErr == nil && strings.Contains(strings.ToLower(page.Diagnostics.Backend), "paddle")
-	for _, paragraph := range page.Paragraphs {
-		if paddle && len(paragraph.Lines) == 3 {
-			if controlEdges.width == 0 {
-				controlEdges = newStructuralEdgeMap(prepared.Image)
-			}
-			if len(mixedControlLines(controlEdges, prepared.Image, paragraph, transform)) > 0 {
-				controlLines[paragraph.ID] = paragraph.Lines
-				for _, line := range paragraph.Lines {
-					blocks = append(blocks, translation.TranslationBlock{ID: line.ID, Text: line.Text})
-				}
-				s.logf("image batch translation split control lines: id=%s name=%s block=%s lines=%d", job.status.ID, report.SourceFile, paragraph.ID, len(paragraph.Lines))
-				continue
-			}
-		}
-		lines := make([]string, 0, len(paragraph.Lines))
-		for _, line := range paragraph.Lines {
-			lines = append(lines, line.Text)
-		}
-		blocks = append(blocks, translation.TranslationBlock{ID: paragraph.ID, Text: paragraph.Text, Lines: lines})
-	}
-	translationStarted := s.now()
-	s.updateStage(job, "translate")
-	translated, chunks, err := s.translator.Translate(ctx, job.request.Source, job.request.Target, blocks)
-	failedTranslationIDs := make(map[string]struct{})
-	var partialErr *translation.PartialTranslationError
-	if errors.As(err, &partialErr) {
-		for _, id := range partialErr.FailedBlockIDs {
-			failedTranslationIDs[id] = struct{}{}
-		}
-		err = nil
-	}
-	var protocolErr *translation.ProtocolError
-	if errors.As(err, &protocolErr) {
-		translated, chunks, failedTranslationIDs, err = s.translateBlocksIndividually(ctx, job.request.Source, job.request.Target, blocks)
-	}
+	var translationStarted time.Time
+	document, chunks, err := s.translatePage(ctx, prepared, page, job.request.Source, job.request.Target, func() {
+		translationStarted = s.now()
+		s.updateStage(job, "translate")
+	}, func(format string, values ...any) {
+		s.logf(format, append([]any{job.status.ID, report.SourceFile}, values...)...)
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			_ = s.writeFailedTranslation(translationPath, outputName, job.request, "cancelled", "")
@@ -399,34 +366,6 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 		}
 		return fileReport, nil, false
 	}
-	translatedByID := make(map[string]translation.TranslatedTextBlock, len(translated))
-	for _, block := range translated {
-		translatedByID[block.ID] = block
-	}
-	documentStatus := "translated"
-	if len(failedTranslationIDs) > 0 {
-		documentStatus = "partial"
-	}
-	document := TranslationDocument{SchemaVersion: SchemaVersion, SourceFile: outputName, Source: job.request.Source, Target: job.request.Target, Status: documentStatus, Blocks: make([]TranslatedBlock, 0, len(page.Paragraphs))}
-	for _, paragraph := range page.Paragraphs {
-		translatedBlock, translatedOK := translatedByID[paragraph.ID]
-		if lines := controlLines[paragraph.ID]; len(lines) > 0 {
-			translatedBlock, translatedOK = assembleControlTranslation(paragraph.ID, lines, translatedByID)
-			if !translatedOK {
-				document.Status = "partial"
-				s.logf("image batch translation control mapping incomplete: id=%s name=%s block=%s", job.status.ID, report.SourceFile, paragraph.ID)
-			}
-		}
-		blockStatus := "translated"
-		if !translatedOK || strings.TrimSpace(translatedBlock.Text) == "" {
-			blockStatus = "failed"
-		}
-		outputBlock := TranslatedBlock{ID: paragraph.ID, SourceText: paragraph.Text, TranslatedText: translatedBlock.Text, Confidence: paragraph.Confidence, Box: paragraph.Box, Status: blockStatus}
-		for _, part := range translatedBlock.Parts {
-			outputBlock.Parts = append(outputBlock.Parts, TranslatedPart{ID: part.ID, SourceText: part.SourceText, TranslatedText: part.TranslatedText})
-		}
-		document.Blocks = append(document.Blocks, outputBlock)
-	}
 	if err := atomicWriteJSON(translationPath, document); err != nil {
 		s.fileFailed(job, report.SourceFile, "write_output", err)
 		return finish("failed", "write_output"), nil, false
@@ -434,36 +373,57 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 	s.logf("image batch translation completed: id=%s name=%s blocks=%d chunks=%d duration=%s", job.status.ID, report.SourceFile, len(document.Blocks), chunks, s.now().Sub(translationStarted))
 	report.TotalBlocks = len(page.Paragraphs)
 	report.TranslatedBlocks = len(document.Blocks)
-	s.updateStage(job, "layout_text")
-	layoutStarted := s.now()
-	renderDocument, err := s.renderer.Prepare(ctx, prepared.Image, page, document)
+	rendered, stage, err := s.renderImage(ctx, prepared, page, document, renderObserver{
+		stage: func(stage string) { s.updateStage(job, stage) },
+		layout: func(renderDocument RenderDocument, started time.Time) {
+			report.DurationsMillis["layout"] = s.now().Sub(started).Milliseconds()
+			report.LayoutDiagnostics = renderDocument.LayoutDiagnostics
+			report.CleanupDiagnostics = renderDocument.CleanupDiagnostics
+			report.PipelineMetrics = renderDocument.PipelineMetrics
+			report.SourceGeometries = renderDocument.SourceGeometries
+			report.Collisions = renderDocument.Collisions
+			report.DeduplicatedBlocks = renderDocument.DeduplicatedBlocks
+			report.BlockFates = renderDocument.BlockFates
+			report.RenderableBlocks = len(renderDocument.Blocks)
+			s.logf("image layout completed: job=%s name=%s renderable=%d skipped=%d warnings=%d duration=%s", job.status.ID, report.SourceFile, len(renderDocument.Blocks), len(renderDocument.SkippedBlocks), len(renderDocument.Warnings), s.now().Sub(started))
+		},
+		cleanup: func(renderDocument RenderDocument, cleanupStats CleanupStats, started time.Time) {
+			report.RenderedBlocks = len(renderDocument.Blocks)
+			report.PipelineMetrics = renderDocument.PipelineMetrics
+			report.BlockFates = renderDocument.BlockFates
+			report.CleanupDiagnostics = renderDocument.CleanupDiagnostics
+			report.SkippedBlocks = renderDocument.SkippedBlocks
+			report.Warnings = renderDocument.Warnings
+			s.logf(
+				"image cleanup completed: job=%s name=%s uniform_regions=%d neural_regions=%d neural_clusters=%d ocr_pixels=%d candidate_pixels=%d cleanup_pixels=%d protected_pixels=%d rejected_components=%d suspicious_blocks=%d cleanup_ratio=%.4f preprocessing=%s inference=%s postprocessing=%s duration=%s",
+				job.status.ID, report.SourceFile, cleanupStats.UniformRegions, cleanupStats.NeuralRegions, cleanupStats.NeuralClusters,
+				cleanupStats.OCRRegionPixels, cleanupStats.CandidatePixels, cleanupStats.FinalCleanupPixels, cleanupStats.ProtectedGraphicsPixels, cleanupStats.RejectedComponents, cleanupStats.SuspiciousBlocks, cleanupStats.CleanupPixelRatio,
+				cleanupStats.Preprocessing, cleanupStats.Inference, cleanupStats.Postprocessing, s.now().Sub(started),
+			)
+			if job.request.Debug {
+				for _, blockStats := range cleanupStats.Blocks {
+					s.logf("image cleanup block: block=%s ocr_level=%s region=%+v candidate_pixels=%d accepted_pixels=%d rejected_components=%d protected_line_pixels=%d cleanup_ratio=%.4f cleanup_mode=%s conservative_fallback=%t", blockStats.ID, blockStats.OCRLevel, blockStats.Region, blockStats.CandidatePixels, blockStats.FinalCleanupPixels, blockStats.RejectedComponents, blockStats.ProtectedPixels, blockStats.CleanupPixelRatio, blockStats.CleanupMode, blockStats.ConservativeFallback)
+					for _, rejection := range blockStats.Rejections {
+						s.logf("image cleanup component rejected: block=%s reason=%s bbox=%+v width=%d height=%d area=%d aspect_ratio=%.2f fill_ratio=%.3f", blockStats.ID, rejection.Reason, rejection.Box, rejection.Width, rejection.Height, rejection.Area, rejection.AspectRatio, rejection.FillRatio)
+					}
+				}
+			}
+		},
+		debug: job.request.Debug,
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return finish("cancelled", "layout_text"), nil, true
-		}
-		stage := "layout_text"
-		if strings.Contains(err.Error(), "шрифт") {
-			stage = "load_font"
+			return finish("cancelled", stage), nil, true
 		}
 		s.fileFailed(job, report.SourceFile, stage, err)
 		return finish("failed", stage), systemRenderError(stage, err), false
 	}
-	report.DurationsMillis["layout"] = s.now().Sub(layoutStarted).Milliseconds()
-	report.LayoutDiagnostics = renderDocument.LayoutDiagnostics
-	report.CleanupDiagnostics = renderDocument.CleanupDiagnostics
-	report.PipelineMetrics = renderDocument.PipelineMetrics
-	report.SourceGeometries = renderDocument.SourceGeometries
-	report.Collisions = renderDocument.Collisions
-	report.DeduplicatedBlocks = renderDocument.DeduplicatedBlocks
-	report.BlockFates = renderDocument.BlockFates
-	report.RenderableBlocks = len(renderDocument.Blocks)
-	s.logf("image layout completed: job=%s name=%s renderable=%d skipped=%d warnings=%d duration=%s", job.status.ID, report.SourceFile, len(renderDocument.Blocks), len(renderDocument.SkippedBlocks), len(renderDocument.Warnings), s.now().Sub(layoutStarted))
-
-	if len(renderDocument.Blocks) == 0 {
+	renderDocument, cleanupStats := rendered.document, rendered.cleanup
+	s.updateStage(job, "encode_output")
+	if rendered.image == nil {
 		report.RenderedBlocks = 0
 		report.SkippedBlocks = renderDocument.SkippedBlocks
 		report.Warnings = renderDocument.Warnings
-		s.updateStage(job, "encode_output")
 		if err := atomicWriteBytesContext(ctx, finalPath, prepared.Original); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return finish("cancelled", "encode_output"), nil, true
@@ -472,71 +432,16 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 			return finish("failed", "encode_output"), nil, false
 		}
 		s.incrementRendered(job, "partial", len(renderDocument.Warnings))
-		s.renderDebugArtifacts(ctx, job, &report, prepared.Image, prepared.Image, prepared.Image, renderDocument, CleanupStats{})
-		return finish("partial", ""), nil, false
-	}
-
-	s.updateStage(job, "clean_background")
-	cleanupStarted := s.now()
-	cleaned, renderDocument, cleanupStats, err := s.renderer.Clean(ctx, prepared.Image, renderDocument)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return finish("cancelled", "clean_background"), nil, true
+		if rendered.cleaned {
+			s.renderDebug(ctx, job, &report, prepared.Validated.Data, page)
 		}
-		s.fileFailed(job, report.SourceFile, "clean_background", err)
-		return finish("failed", "clean_background"), nil, false
-	}
-	report.DurationsMillis["cleanup"] = s.now().Sub(cleanupStarted).Milliseconds()
-	report.RenderedBlocks = len(renderDocument.Blocks)
-	report.PipelineMetrics = renderDocument.PipelineMetrics
-	report.BlockFates = renderDocument.BlockFates
-	report.CleanupDiagnostics = renderDocument.CleanupDiagnostics
-	report.SkippedBlocks = renderDocument.SkippedBlocks
-	report.Warnings = renderDocument.Warnings
-	s.logf(
-		"image cleanup completed: job=%s name=%s uniform_regions=%d neural_regions=%d neural_clusters=%d ocr_pixels=%d candidate_pixels=%d cleanup_pixels=%d protected_pixels=%d rejected_components=%d suspicious_blocks=%d cleanup_ratio=%.4f preprocessing=%s inference=%s postprocessing=%s duration=%s",
-		job.status.ID, report.SourceFile, cleanupStats.UniformRegions, cleanupStats.NeuralRegions, cleanupStats.NeuralClusters,
-		cleanupStats.OCRRegionPixels, cleanupStats.CandidatePixels, cleanupStats.FinalCleanupPixels, cleanupStats.ProtectedGraphicsPixels, cleanupStats.RejectedComponents, cleanupStats.SuspiciousBlocks, cleanupStats.CleanupPixelRatio,
-		cleanupStats.Preprocessing, cleanupStats.Inference, cleanupStats.Postprocessing, s.now().Sub(cleanupStarted),
-	)
-	if job.request.Debug {
-		for _, blockStats := range cleanupStats.Blocks {
-			s.logf("image cleanup block: block=%s ocr_level=%s region=%+v candidate_pixels=%d accepted_pixels=%d rejected_components=%d protected_line_pixels=%d cleanup_ratio=%.4f cleanup_mode=%s conservative_fallback=%t", blockStats.ID, blockStats.OCRLevel, blockStats.Region, blockStats.CandidatePixels, blockStats.FinalCleanupPixels, blockStats.RejectedComponents, blockStats.ProtectedPixels, blockStats.CleanupPixelRatio, blockStats.CleanupMode, blockStats.ConservativeFallback)
-			for _, rejection := range blockStats.Rejections {
-				s.logf("image cleanup component rejected: block=%s reason=%s bbox=%+v width=%d height=%d area=%d aspect_ratio=%.2f fill_ratio=%.3f", blockStats.ID, rejection.Reason, rejection.Box, rejection.Width, rejection.Height, rejection.Area, rejection.AspectRatio, rejection.FillRatio)
-			}
-		}
-	}
-	if len(renderDocument.Blocks) == 0 {
-		s.updateStage(job, "encode_output")
-		if err := atomicWriteBytesContext(ctx, finalPath, prepared.Original); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return finish("cancelled", "encode_output"), nil, true
-			}
-			s.fileFailed(job, report.SourceFile, "encode_output", err)
-			return finish("failed", "encode_output"), nil, false
-		}
-		s.incrementRendered(job, "partial", len(renderDocument.Warnings))
-		s.renderDebug(ctx, job, &report, prepared.Validated.Data, page)
 		s.renderDebugArtifacts(ctx, job, &report, prepared.Image, prepared.Image, prepared.Image, renderDocument, cleanupStats)
 		return finish("partial", ""), nil, false
 	}
-	cleanedDebug := cloneNRGBA(cleaned)
-	s.updateStage(job, "render_text")
-	renderStarted := s.now()
-	if err := s.renderer.Draw(ctx, cleaned, renderDocument); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return finish("cancelled", "render_text"), nil, true
-		}
-		s.fileFailed(job, report.SourceFile, "render_text", err)
-		return finish("failed", "render_text"), nil, false
-	}
-	markDocumentRendered(&renderDocument)
 	report.BlockFates = renderDocument.BlockFates
-	report.DurationsMillis["render"] = s.now().Sub(renderStarted).Milliseconds()
-	s.updateStage(job, "encode_output")
+	report.DurationsMillis["render"] = rendered.duration.Milliseconds()
 	encodeStarted := s.now()
-	if err := encodeRendered(ctx, cleaned, finalPath, prepared.Extension, s.renderer.config.JPEGQuality, s.ffmpeg); err != nil {
+	if err := encodeRendered(ctx, rendered.image, finalPath, prepared.Extension, s.renderer.config.JPEGQuality, s.ffmpeg); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return finish("cancelled", "encode_output"), nil, true
 		}
@@ -555,55 +460,10 @@ func (s *Service) processFile(ctx context.Context, job *batchJob, index int, sou
 		status = "translated_with_warnings"
 	}
 	s.incrementRendered(job, status, len(renderDocument.Warnings))
-	s.logf("image render completed: job=%s name=%s format=%s rendered_blocks=%d duration=%s", job.status.ID, report.SourceFile, prepared.Extension, len(renderDocument.Blocks), s.now().Sub(renderStarted))
+	s.logf("image render completed: job=%s name=%s format=%s rendered_blocks=%d duration=%s", job.status.ID, report.SourceFile, prepared.Extension, len(renderDocument.Blocks), s.now().Sub(rendered.started))
 	s.renderDebug(ctx, job, &report, prepared.Validated.Data, page)
-	s.renderDebugArtifacts(ctx, job, &report, prepared.Image, cleanedDebug, cleaned, renderDocument, cleanupStats)
+	s.renderDebugArtifacts(ctx, job, &report, prepared.Image, rendered.debugImage, rendered.image, renderDocument, cleanupStats)
 	return finish(status, ""), nil, false
-}
-
-func assembleControlTranslation(id string, lines []ocr.OCRLine, byID map[string]translation.TranslatedTextBlock) (translation.TranslatedTextBlock, bool) {
-	block := translation.TranslatedTextBlock{ID: id}
-	texts := make([]string, 0, len(lines))
-	for _, line := range lines {
-		part, ok := byID[line.ID]
-		if !ok || len(nonEmptyTextLines(part.Text)) != 1 {
-			return translation.TranslatedTextBlock{}, false
-		}
-		texts = append(texts, strings.TrimSpace(part.Text))
-		block.Parts = append(block.Parts, translation.TranslatedTextPart{ID: line.ID, SourceText: line.Text, TranslatedText: part.Text})
-	}
-	block.Text = strings.Join(texts, "\n")
-	return block, true
-}
-
-func markDocumentRendered(document *RenderDocument) {
-	for index := range document.Blocks {
-		document.Blocks[index].Status = "rendered"
-		appendBlockFate(document, document.Blocks[index].ID, BlockFateEvent{Stage: "render", Decision: "rendered"})
-	}
-}
-
-func (s *Service) translateBlocksIndividually(ctx context.Context, source, target string, blocks []translation.TranslationBlock) ([]translation.TranslatedTextBlock, int, map[string]struct{}, error) {
-	translated := make([]translation.TranslatedTextBlock, 0, len(blocks))
-	failed := make(map[string]struct{})
-	totalChunks := 0
-	for _, block := range blocks {
-		if err := ctx.Err(); err != nil {
-			return nil, totalChunks, failed, err
-		}
-		result, chunks, err := s.translator.Translate(ctx, source, target, []translation.TranslationBlock{block})
-		totalChunks += chunks
-		if err == nil {
-			translated = append(translated, result...)
-			continue
-		}
-		var completionErr *translation.CompletionError
-		if errors.As(err, &completionErr) || errors.Is(err, context.Canceled) {
-			return nil, totalChunks, failed, err
-		}
-		failed[block.ID] = struct{}{}
-	}
-	return translated, totalChunks, failed, nil
 }
 
 func (s *Service) renderDebug(ctx context.Context, job *batchJob, report *JobFileReport, data []byte, page ocr.OCRPage) {

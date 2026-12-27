@@ -4,7 +4,7 @@ import type { ApplicationInfo, CheckApplicationUpdateResult } from '../api'
 
 interface Props {
   children: ReactNode
-  mode: 'main' | 'popup' | 'batch'
+  mode: 'main' | 'popup' | 'batch' | 'word'
   onSettings?: () => void
   lockContentOverflow?: boolean
 }
@@ -26,6 +26,7 @@ const windowTitles: Record<Props['mode'], string> = {
   main: 'Sympllate',
   popup: 'Quick Translation',
   batch: 'Batch Image Translation',
+  word: 'Batch Word Translation',
 }
 
 export function WindowChrome({ children, mode, onSettings, lockContentOverflow = false }: Props) {

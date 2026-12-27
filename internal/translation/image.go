@@ -106,14 +106,8 @@ func ValidateImageData(data []byte, mediaType string) (ValidatedImage, error) {
 		}
 		width, height = config.Width, config.Height
 	}
-	if width <= 0 || height <= 0 {
-		return ValidatedImage{}, errors.New("image dimensions are invalid")
-	}
-	if width > MaxImageWidth || height > MaxImageHeight {
-		return ValidatedImage{}, fmt.Errorf("image dimensions are too large: maximum %dx%d pixels", MaxImageWidth, MaxImageHeight)
-	}
-	if width > MaxImagePixels/height {
-		return ValidatedImage{}, fmt.Errorf("image has too many pixels: maximum %d", MaxImagePixels)
+	if err := ValidateImageDimensions(width, height); err != nil {
+		return ValidatedImage{}, err
 	}
 	return ValidatedImage{
 		Data:       data,
@@ -123,6 +117,19 @@ func ValidateImageData(data []byte, mediaType string) (ValidatedImage, error) {
 		Width:      width,
 		Height:     height,
 	}, nil
+}
+
+func ValidateImageDimensions(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return errors.New("image dimensions are invalid")
+	}
+	if width > MaxImageWidth || height > MaxImageHeight {
+		return fmt.Errorf("image dimensions are too large: maximum %dx%d pixels", MaxImageWidth, MaxImageHeight)
+	}
+	if width > MaxImagePixels/height {
+		return fmt.Errorf("image has too many pixels: maximum %d", MaxImagePixels)
+	}
+	return nil
 }
 
 func BuildImagePrompt(source, target string) (string, error) {

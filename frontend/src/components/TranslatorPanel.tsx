@@ -10,6 +10,7 @@ import {
 } from '../imageInput'
 import type { SourceInput } from '../imageInput'
 import { nonCollidingTarget } from '../languageDefaults'
+import { openWordBatchWindow } from '../wordBatchApi'
 import { ErrorMessage } from './ErrorMessage'
 import { LanguageSelect } from './LanguageSelect'
 import { LoadingIndicator } from './LoadingIndicator'
@@ -133,6 +134,12 @@ export function TranslatorPanel({ config, languages }: Props) {
     catch (caught) { setError(errorMessage(caught)) }
   }
 
+  const openWordWindow = async () => {
+    setError('')
+    try { await openWordBatchWindow() }
+    catch (caught) { setError(errorMessage(caught)) }
+  }
+
   const handlePaste = (event: React.ClipboardEvent<HTMLElement>) => {
     const imageItem = findClipboardImage(event.clipboardData.items)
     if (!imageItem) return
@@ -225,6 +232,11 @@ export function TranslatorPanel({ config, languages }: Props) {
             <rect x="3.5" y="6.5" width="10.5" height="12" rx="1.5" />
             <circle cx="7" cy="10" r="1" />
             <path d="m5 16 2.75-3 1.9 2 1.4-1.5 2.95 3M17 8.5h4m-1.5-1.5L21 8.5 19.5 10M21 15.5h-4m1.5-1.5L17 15.5l1.5 1.5" />
+          </svg>
+        </button>
+        <button className="batch-window-launcher" type="button" onClick={() => void openWordWindow()} aria-label="Open batch Word translation" title="Batch Word translation">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M6 3h8l4 4v13H6zM14 3v5h4M9 12h6m-6 4h6" />
           </svg>
         </button>
         {busy && <LoadingIndicator />}

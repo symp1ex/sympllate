@@ -177,6 +177,7 @@ func resolvePaddleRecognizerPlan(source string) (recognizerPlan, error) {
 }
 
 func (e *PaddleEngine) recognizePage(ctx context.Context, validated translation.ValidatedImage, source string, options paddleRecognizeOptions) (OCRPage, OCRDiagnostics, error) {
+	logImageDiagnostics := e.log != nil && invocationMode(ctx) != "word"
 	if validated.Width <= 0 || validated.Height <= 0 {
 		return OCRPage{}, OCRDiagnostics{}, errors.New("OCR image dimensions must be positive")
 	}
@@ -275,7 +276,7 @@ func (e *PaddleEngine) recognizePage(ctx context.Context, validated translation.
 					return OCRPage{}, diagnostics, e.contextError(ctx, ocrCtx, retryErr)
 				}
 				diagnostics.Regions = append(diagnostics.Regions, paddleRegionDiagnostic(region, "fragment_retry_error_preserve_original"))
-				if e.log != nil {
+				if logImageDiagnostics {
 					e.log.Printf("PaddleOCR fragment retry warning: mode=%s box=%v error=%v", invocationMode(ctx), region.Box, retryErr)
 				}
 				continue
@@ -338,7 +339,7 @@ func (e *PaddleEngine) recognizePage(ctx context.Context, validated translation.
 	diagnostics.FinalParagraphs = len(page.Paragraphs)
 	diagnostics.SemanticSourceBlocks = len(page.Paragraphs)
 	page.Diagnostics = diagnostics
-	if e.log != nil {
+	if logImageDiagnostics {
 		hash := sha256.Sum256(validated.Data)
 		e.log.Printf("PaddleOCR invocation: mode=%s image_sha256=%x input=%dx%d source_requested=%s source_resolved=%s detector=%s recognizers=%s profile=%s full_candidates=%d tiles=%d detector_candidates=%d recognized_candidates=%d accepted_text=%d cleanup_safe=%d merge_duplicates=%d final_lines=%d final_paragraphs=%d preprocess=%v decode_ms=%d detect_ms=%d recognize_ms=%d grouping_ms=%d total_ms=%d", invocationMode(ctx), hash, validated.Width, validated.Height, plan.Requested, plan.Resolved, diagnostics.DetectorModel, strings.Join(diagnostics.RecognizerModels, ","), profile.Name, fullCandidates, len(tiles), diagnostics.DetectorCandidates, diagnostics.RecognizedCandidates, diagnostics.AcceptedTextCandidates, diagnostics.CleanupSafeCandidates, diagnostics.MergeDuplicates, diagnostics.FinalLines, diagnostics.FinalParagraphs, diagnostics.Preprocess, detectStarted.Sub(pipelineStarted).Milliseconds(), recognizeStarted.Sub(detectStarted).Milliseconds(), groupStarted.Sub(recognizeStarted).Milliseconds(), time.Since(groupStarted).Milliseconds(), time.Since(pipelineStarted).Milliseconds())
 	}

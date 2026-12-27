@@ -39,6 +39,7 @@ type MainWindow struct {
 	service          *app.Service
 	batchWindow      *ImageBatchWindow
 	batchUnavailable error
+	wordWindow       *WordBatchWindow
 	clip             *clipboard.Manager
 	popup            *Popup
 	logger           logger.PrintLogger
@@ -74,6 +75,13 @@ func NewMainWindow(cfg config.Config, cfgPath, version string, service *app.Serv
 		state:            mainWindowIdle,
 		view:             mainWindowViewMain,
 	}
+}
+
+// SetWordBatchWindow attaches the Word batch window before the main WebView starts.
+func (m *MainWindow) SetWordBatchWindow(w *WordBatchWindow) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wordWindow = w
 }
 
 // Open schedules the first WebView creation on its own OS thread, or shows the
@@ -204,6 +212,19 @@ func (m *MainWindow) run() {
 	if err := bindImageBatchLauncher(w, m.batchWindow, m.batchUnavailable); err != nil {
 		m.destroyWebView(w, hwnd)
 		m.failOpen(fmt.Errorf("configure image batch launcher: %w", err))
+		return
+	}
+	if err := w.Bind("OpenWordBatchWindow", func() error {
+		m.mu.Lock()
+		wordWindow := m.wordWindow
+		m.mu.Unlock()
+		if wordWindow == nil {
+			return errors.New("Word batch window is unavailable")
+		}
+		return wordWindow.Open()
+	}); err != nil {
+		m.destroyWebView(w, hwnd)
+		m.failOpen(fmt.Errorf("configure Word batch launcher: %w", err))
 		return
 	}
 	if err := bindApplicationUpdater(w, m); err != nil {

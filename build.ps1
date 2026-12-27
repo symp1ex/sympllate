@@ -19,6 +19,9 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     throw 'Go не найден. Установите Go 1.24 или новее.'
 }
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    throw 'Для сборки конвертера DOC нужен .NET SDK 8.0.428.'
+}
 
 $gcc = Get-Command gcc -ErrorAction SilentlyContinue
 if ($null -eq $gcc) {
@@ -36,6 +39,8 @@ $env:CC = $gcc.Source
 
 $projectRoot = $PSScriptRoot
 $frontendRoot = Join-Path $projectRoot 'frontend'
+$converterRoot = Join-Path $projectRoot 'tools\doc2docx'
+$converterOutput = Join-Path $converterRoot 'bin\publish'
 $distRoot = Join-Path $projectRoot 'dist'
 $bundledOCRSource = Join-Path $projectRoot 'dist\portable\bin\OCR'
 
@@ -93,6 +98,16 @@ try {
     Pop-Location
 }
 
+Push-Location $converterRoot
+try {
+    dotnet publish .\doc2docx.csproj -c Release -o $converterOutput -p:RestoreLockedMode=true
+    if ($LASTEXITCODE -ne 0) {
+        throw "Сборка doc2docx завершилась с кодом $LASTEXITCODE. Требуется .NET SDK 8.0.428."
+    }
+} finally {
+    Pop-Location
+}
+
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
 function New-CleanEditionDirectory([string]$Name) {
@@ -128,6 +143,11 @@ function Build-Translator([string]$OutputDirectory) {
         throw "Подготовка шрифта завершилась с кодом $LASTEXITCODE"
     }
     Copy-Item -LiteralPath (Join-Path $projectRoot 'assets\fonts\GO-FONT-LICENSE.txt') -Destination (Join-Path $fontDirectory 'LICENSE.txt')
+
+    $converterDirectory = Join-Path $OutputDirectory 'bin\doc2docx'
+    New-Item -ItemType Directory -Path $converterDirectory -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $converterOutput 'doc2docx.exe') -Destination $converterDirectory
+    Copy-Item -LiteralPath (Join-Path $converterOutput 'licenses') -Destination $converterDirectory -Recurse
 
     if ($includeInpaintAssets) {
         $inpaintDirectory = Join-Path $OutputDirectory 'bin\inpaint'

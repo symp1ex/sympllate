@@ -8,8 +8,9 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { TranslationPopup } from './components/TranslationPopup'
 import { TranslatorPanel } from './components/TranslatorPanel'
 import { WindowChrome } from './components/WindowChrome'
+import { WordBatchWindow } from './components/WordBatchWindow'
 
-type WindowMode = 'main' | 'popup' | 'batch'
+type WindowMode = 'main' | 'popup' | 'batch' | 'word'
 type MainView = 'main' | 'settings'
 type ReadyState = { config: ClientConfig; languages: Language[] }
 
@@ -53,6 +54,8 @@ export default function App() {
         ? <TranslationPopup languages={ready.languages} config={ready.config} />
         : mode === 'batch'
           ? <ImageBatchWindow languages={ready.languages} config={ready.config} />
+          : mode === 'word'
+          ? <WordBatchWindow languages={ready.languages} config={ready.config} />
           : view === 'settings'
           ? <SettingsPanel onBack={() => setView('main')} />
           : <TranslatorPanel config={ready.config} languages={ready.languages} />

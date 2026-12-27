@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net8.0": {
+      "DocSharp.Binary.Doc": {
+        "type": "Direct",
+        "requested": "[0.21.0, 0.21.0]",
+        "resolved": "0.21.0",
+        "contentHash": "Y5jETBvxMS5iaPEgu8h+qoMhOvsBkk+YhZEFw7zTaHBETdxEvux1oacHtsw2ho6PUUEnj1QGeYcKhXljOdbs6Q==",
+        "dependencies": {
+          "DocSharp.Binary.Common": "0.21.0"
+        }
+      },
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[8.0.34, )",
+        "resolved": "8.0.34",
+        "contentHash": "AoMGwI/388svzARQ2NYC25vFOQGcf13FgQWv61TwPAdPUMOejXpQxBQHrQpXfqM7vqxxj1E3SAkX/OkE2cuChw=="
+      },
+      "System.Text.Encoding.CodePages": {
+        "type": "Direct",
+        "requested": "[10.0.10, 10.0.10]",
+        "resolved": "10.0.10",
+        "contentHash": "9dngR7sk2fW/FEbrTCSYNGjsv5IyJnZy9+LI39+55pci5ngiZrjqSkQbIMfZnsrJnyGzCFcQgrAA8sMqsXydyQ=="
+      },
+      "DocSharp.Binary.Common": {
+        "type": "Transitive",
+        "resolved": "0.21.0",
+        "contentHash": "g1iAZTLYcH9Nly+mk3IHsmsBb4gU84lvkv//fA07hXapqHARHIoHsCX+9u+6QjlPyyYGHl74ti7nAl6ETKTlOA==",
+        "dependencies": {
+          "System.Text.Encoding.CodePages": "10.0.10"
+        }
+      }
+    },
+    "net8.0/win-x64": {
+      "System.Text.Encoding.CodePages": {
+        "type": "Direct",
+        "requested": "[10.0.10, 10.0.10]",
+        "resolved": "10.0.10",
+        "contentHash": "9dngR7sk2fW/FEbrTCSYNGjsv5IyJnZy9+LI39+55pci5ngiZrjqSkQbIMfZnsrJnyGzCFcQgrAA8sMqsXydyQ=="
+      }
+    }
+  }
+}

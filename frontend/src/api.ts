@@ -62,7 +62,7 @@ declare global {
     CancelImageBatch(id: string): Promise<void>
     GetConfig(): Promise<ClientConfig>
     GetSupportedLanguages(): Promise<Language[]>
-    GetWindowMode(): Promise<'main' | 'popup' | 'batch'>
+    GetWindowMode(): Promise<'main' | 'popup' | 'batch' | 'word'>
     OpenImageBatchWindow(): Promise<void>
     GetInitialView(): Promise<'main' | 'settings'>
     GetSettingsConfig(): Promise<JsonSettingObject>

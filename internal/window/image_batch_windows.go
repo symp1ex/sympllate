@@ -134,15 +134,28 @@ func bindImageBatchLauncher(w webview.WebView, batchWindow *ImageBatchWindow, un
 }
 
 func selectBatchImageFiles(owner uintptr) ([]string, bool, error) {
+	return selectBatchFiles(owner, "Images (*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp)\x00*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp\x00", "Select images", "image")
+}
+
+func selectBatchFiles(owner uintptr, patterns, caption, kind string) ([]string, bool, error) {
+	return selectBatchFilesWithHook(owner, patterns, caption, kind, 0)
+}
+
+func selectBatchFilesWithHook(owner uintptr, patterns, caption, kind string, hook uintptr) ([]string, bool, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	buffer := make([]uint16, 65536)
-	filter := utf16.Encode([]rune("Images (*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp)\x00*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp\x00"))
+	filter := utf16.Encode([]rune(patterns))
 	filter = append(filter, 0)
-	title, _ := syscall.UTF16PtrFromString("Select images")
+	title, _ := syscall.UTF16PtrFromString(caption)
 	dialog := openFileName{
 		owner: owner, filter: &filter[0], filterIndex: 1, file: &buffer[0], maxFile: uint32(len(buffer)), title: title,
 		flags: ofnAllowMultiSelect | ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnHideReadOnly | ofnDontAddToRecent,
+	}
+	if hook != 0 {
+		const ofnEnableHook = 0x20
+		dialog.hook = hook
+		dialog.flags |= ofnEnableHook
 	}
 	dialog.structSize = uint32(unsafe.Sizeof(dialog))
 	result, _, _ := getOpenFileNameW.Call(uintptr(unsafe.Pointer(&dialog)))
@@ -151,11 +164,14 @@ func selectBatchImageFiles(owner uintptr) ([]string, bool, error) {
 		if code == 0 {
 			return nil, true, nil
 		}
-		return nil, false, fmt.Errorf("open image file dialog failed: Windows error 0x%x", code)
+		return nil, false, fmt.Errorf("open %s file dialog failed: Windows error 0x%x", kind, code)
 	}
 	parts := splitUTF16Buffer(buffer)
 	if len(parts) == 1 {
 		return []string{parts[0]}, false, nil
+	}
+	if len(parts) == 0 {
+		return nil, false, fmt.Errorf("open %s file dialog returned an empty path", kind)
 	}
 	paths := make([]string, 0, len(parts)-1)
 	for _, name := range parts[1:] {

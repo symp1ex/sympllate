@@ -31,10 +31,11 @@ import (
 	"github.com/sympllate/translator/internal/tray"
 	"github.com/sympllate/translator/internal/updater"
 	"github.com/sympllate/translator/internal/window"
+	"github.com/sympllate/translator/internal/wordbatch"
 )
 
 var errRestartRequested = errors.New("application restart requested")
-var version = "0.4.4.7"
+var version = "0.5.0.0"
 var debugMode = flag.Bool("debug", false, "enable experimental application features")
 
 func main() {
@@ -310,14 +311,38 @@ func run(debugMode bool) (runErr error) {
 		}
 	}
 	mainWindow := window.NewMainWindow(cfg, configPath, version, service, batchWindow, batchUnavailable, clip, popup, applicationLogger, debugMode, showError, requestRestart)
+	var translateWordImage func(context.Context, []byte, string, string, string) ([]byte, string)
+	if batchService != nil {
+		translateWordImage = batchService.TranslateEmbedded
+	}
+	wordContext, cancelWord := context.WithCancel(ctx)
+	wordService, wordErr := wordbatch.NewService(executableDir, completer, cfg.Limits.MaxInputCharacters, translateWordImage, applicationLogger)
+	var wordWindow *window.WordBatchWindow
+	if wordErr == nil {
+		wordWindow = window.NewWordBatchWindow(wordContext, cfg, service, wordService, clip, popup)
+		wordErr = wordWindow.Start()
+		if wordErr == nil {
+			mainWindow.SetWordBatchWindow(wordWindow)
+		}
+	}
+	if wordErr != nil {
+		applicationLogger.Warnf("optional Word batch window unavailable: %v", wordErr)
+	}
 	systemTray := tray.New(mainWindow.Open, mainWindow.OpenSettings, fmt.Sprintf("Sympllate v%s", version), applicationLogger)
 	var cleanupOnce sync.Once
 	cleanup := func() {
 		cleanupOnce.Do(func() {
+			cancelWord()
 			service.Close()
 			systemTray.Close()
 			hotkeyManager.Close()
 			mainWindow.Shutdown()
+			if wordWindow != nil {
+				wordWindow.Close()
+			}
+			if wordService != nil {
+				wordService.Close()
+			}
 			shutdownImageBatch()
 			cancel()
 			controller.Close()

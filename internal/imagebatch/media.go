@@ -67,6 +67,10 @@ func prepareSource(ctx context.Context, path string, adapter *ffmpegAdapter) (pr
 		}
 		mediaType = "image/png"
 	}
+	return prepareImageData(ctx, data, normalized, mediaType, extension)
+}
+
+func prepareImageData(ctx context.Context, original, normalized []byte, mediaType, extension string) (preparedSource, error) {
 	validated, err := translation.ValidateImageData(normalized, mediaType)
 	if err != nil {
 		return preparedSource{}, err
@@ -80,7 +84,7 @@ func prepareSource(ctx context.Context, path string, adapter *ffmpegAdapter) (pr
 	}
 	canvas := image.NewNRGBA(image.Rect(0, 0, decoded.Bounds().Dx(), decoded.Bounds().Dy()))
 	draw.Draw(canvas, canvas.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
-	return preparedSource{Original: data, Validated: validated, Image: canvas, Extension: extension}, nil
+	return preparedSource{Original: original, Validated: validated, Image: canvas, Extension: extension}, nil
 }
 
 func readLimitedFile(path string, limit int) ([]byte, error) {
