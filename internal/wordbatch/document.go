@@ -42,6 +42,8 @@ func (p processor) process(ctx context.Context, input, directory string, request
 		return "", nil, errors.New("the selected path must be a regular file")
 	}
 	switch strings.ToLower(filepath.Ext(input)) {
+	case ".md":
+		return p.processMarkdown(ctx, file, info.Size(), directory, request, stage)
 	case ".txt":
 		return p.processTXT(ctx, file, info.Size(), directory, request, stage)
 	case ".doc":

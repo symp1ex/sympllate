@@ -349,6 +349,48 @@ func TestContextOverflowSplitsOnlyFailingChunkAndRetries(t *testing.T) {
 	}
 }
 
+func TestMarkedBatchBlockIsNeverSplitByLocalProvider(t *testing.T) {
+	const marked = "before ⟦MD1⟧ after"
+	const overflow = "too many tokens ⟦MD1⟧ after"
+	long := strings.Repeat("long ", 900) + "⟦MD1⟧ after"
+	var completed []string
+	var tokenized []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		input := requestSource(t, r, config.ProfileTranslateGemma, "en", "ru")
+		if strings.HasSuffix(r.URL.Path, "/input_tokens") {
+			tokenized = append(tokenized, input)
+			_ = json.NewEncoder(w).Encode(inputTokenCountResponse{InputTokens: 4000})
+			return
+		}
+		completed = append(completed, input)
+		if input == overflow {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"request (2517 tokens) exceeds the available context size (2048 tokens)"}}`)
+			return
+		}
+		writeTranslation(t, w, input)
+	}))
+	defer server.Close()
+	client := newClient(server.URL, "key", 2048, 256, 0, 5000, time.Second)
+	translator, err := translation.NewStructuredTranslator(client, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{marked, overflow, long, strings.Repeat("a", 5001)} {
+		value, err := translator.TranslateUnsplitBlock(t.Context(), "en", "ru", translation.TranslationBlock{ID: "md-1", Text: input})
+		if input == marked {
+			if err != nil || value != marked {
+				t.Fatalf("short block = %q, %v", value, err)
+			}
+		} else if !errors.Is(err, translation.ErrUnsplitBlockLimit) {
+			t.Fatalf("expected unsplit limit, got %v", err)
+		}
+	}
+	if !reflect.DeepEqual(completed, []string{marked, overflow}) || !reflect.DeepEqual(tokenized, []string{long}) {
+		t.Fatalf("completion calls = %q, token checks = %d", completed, len(tokenized))
+	}
+}
+
 func TestContextOverflowDoesNotRepeatCompletedChunks(t *testing.T) {
 	source := "first successful.\n\nproblematic chunk has many words here.\n\nlast successful."
 	var calls []string

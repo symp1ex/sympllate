@@ -84,8 +84,8 @@ func (s *Service) SelectFiles(paths []string) (Selection, error) {
 	seen := make(map[string]bool)
 	for _, name := range paths {
 		ext := strings.ToLower(filepath.Ext(name))
-		if !filepath.IsAbs(name) || (ext != ".doc" && ext != ".docx" && ext != ".txt") {
-			return Selection{}, errors.New("select files with the .doc, .docx, or .txt extension")
+		if !filepath.IsAbs(name) || (ext != ".doc" && ext != ".docx" && ext != ".txt" && ext != ".md") {
+			return Selection{}, errors.New("select files with the .doc, .docx, .txt, or .md extension")
 		}
 		name = filepath.Clean(name)
 		key := strings.ToLower(name)
@@ -114,9 +114,6 @@ func (s *Service) Start(ctx context.Context, request Request) (string, error) {
 	if request.TXTEncoding == "" {
 		request.TXTEncoding = "auto"
 	}
-	if request.TXTEncoding != "auto" && request.TXTEncoding != "utf-8" && txtCodec(request.TXTEncoding) == nil {
-		return "", errors.New("select a supported TXT encoding")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
@@ -127,6 +124,14 @@ func (s *Service) Start(ctx context.Context, request Request) (string, error) {
 	}
 	if request.SelectionID == "" || request.SelectionID != s.selection.ID {
 		return "", errors.New("select files before starting the batch")
+	}
+	if request.TXTEncoding != "auto" && request.TXTEncoding != "utf-8" && txtCodec(request.TXTEncoding) == nil {
+		for _, name := range s.paths {
+			if strings.EqualFold(filepath.Ext(name), ".txt") {
+				return "", errors.New("select a supported TXT encoding")
+			}
+		}
+		request.TXTEncoding = "auto"
 	}
 	id := "word-" + rand.Text()
 	job := Status{ID: id, State: "processing", Files: make([]FileStatus, len(s.paths))}
@@ -237,9 +242,12 @@ func (s *Service) run(ctx context.Context, id string, request Request, paths []s
 			s.log.Warnf("Word batch file failed: id=%s index=%d stage=%s error=%v", id, i+1, stage, err)
 		}
 		if len(warnings) > 0 {
-			if strings.EqualFold(filepath.Ext(input), ".txt") {
+			switch strings.ToLower(filepath.Ext(input)) {
+			case ".txt":
 				s.log.Warnf("Word batch TXT saved as UTF-8: id=%s index=%d", id, i+1)
-			} else {
+			case ".md":
+				s.log.Warnf("Word batch Markdown warnings: id=%s index=%d warnings=%v", id, i+1, warnings)
+			default:
 				s.log.Warnf("Word batch image warnings: id=%s index=%d warnings=%v", id, i+1, warnings)
 			}
 		}

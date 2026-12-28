@@ -83,7 +83,7 @@ func (w *WordBatchWindow) selectFiles(ctx context.Context, hwnd uintptr, batch *
 		stop = context.AfterFunc(ctx, func() { chromePostMessage.Call(dialog, chromeWMClose, 0, 0) })
 	})
 	defer activeWordPickers.Delete(hwnd)
-	paths, cancelled, err := selectBatchFilesWithHook(hwnd, "Supported files (*.doc;*.docx;*.txt)\x00*.doc;*.docx;*.txt\x00", "Select files", "batch", wordPickerHook)
+	paths, cancelled, err := selectBatchFilesWithHook(hwnd, "Supported files (*.doc;*.docx;*.txt;*.md)\x00*.doc;*.docx;*.txt;*.md\x00", "Select files", "batch", wordPickerHook)
 	if stop != nil {
 		stop()
 	}

@@ -156,6 +156,23 @@ func TestStructuredTranslatorChunksAndReassemblesOversizedBlock(t *testing.T) {
 	}
 }
 
+func TestStructuredMarkedBlockIsNeverSplit(t *testing.T) {
+	completer := &queuedCompleter{}
+	translator, err := NewStructuredTranslator(completer, 1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marked = "before ⟦MD1⟧ after"
+	value, err := translator.TranslateUnsplitBlock(t.Context(), "en", "ru", TranslationBlock{ID: "md-1", Text: marked})
+	if err != nil || value != "translated:"+marked {
+		t.Fatalf("short block = %q, %v", value, err)
+	}
+	_, err = translator.TranslateUnsplitBlock(t.Context(), "en", "ru", TranslationBlock{ID: "md-2", Text: strings.Repeat("a", 1200) + marked})
+	if !errors.Is(err, ErrUnsplitBlockLimit) || len(completer.prompts) != 1 || !strings.Contains(completer.prompts[0], marked) {
+		t.Fatalf("error = %v, model calls = %d", err, len(completer.prompts))
+	}
+}
+
 func TestStructuredTranslatorWrapsCompletionFailure(t *testing.T) {
 	completer := &queuedCompleter{err: errors.New("offline")}
 	translator, _ := NewStructuredTranslator(completer, 4000)

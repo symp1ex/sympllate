@@ -23,6 +23,13 @@ type batchBlockTranslationProvider interface {
 	BatchBlockTranslator() BatchBlockTranslator
 }
 
+type unsplitBatchBlockProvider interface {
+	TranslateBatchBlockUnsplit(context.Context, TranslateRequest) (string, error)
+}
+
+// ErrUnsplitBlockLimit lets callers retry with smaller, unmarked fragments.
+var ErrUnsplitBlockLimit = errors.New("translation block cannot fit in a single model request")
+
 type TranslationBlock struct {
 	ID    string
 	Text  string
@@ -106,6 +113,35 @@ type expandedBlock struct {
 	promptBlock
 	parentID  string
 	separator string
+}
+
+// TranslateUnsplitBlock keeps in-band formatting markers in one provider request.
+// The caller may instead translate unmarked fragments when the block does not fit.
+func (t *StructuredTranslator) TranslateUnsplitBlock(ctx context.Context, source, target string, block TranslationBlock) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if provider, ok := t.completer.(unsplitBatchBlockProvider); ok {
+		if utf8.RuneCountInString(block.Text) > t.maxInputCharacters {
+			return "", ErrUnsplitBlockLimit
+		}
+		return provider.TranslateBatchBlockUnsplit(ctx, TranslateRequest{Text: block.Text, Source: source, Target: target})
+	}
+	if t.batchBlockTranslator() != nil {
+		return "", ErrUnsplitBlockLimit
+	}
+	blocks := []promptBlock{{ID: block.ID, Text: block.Text}}
+	// The repair prompt is longer and must also fit in case the model returns
+	// an invalid structured response on the initial attempt.
+	prompt, err := BuildRepairPrompt(source, target, blocks)
+	if err != nil {
+		return "", err
+	}
+	if utf8.RuneCountInString(prompt) > t.promptLimit() {
+		return "", ErrUnsplitBlockLimit
+	}
+	result, err := t.translateChunk(ctx, source, target, blocks)
+	return result[block.ID], err
 }
 
 func (t *StructuredTranslator) Translate(ctx context.Context, source, target string, blocks []TranslationBlock) ([]TranslatedTextBlock, int, error) {

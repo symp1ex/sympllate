@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sympllate/translator/internal/config"
 	"github.com/sympllate/translator/internal/translation"
@@ -74,6 +75,37 @@ func (c *Client) translateDocument(ctx context.Context, req translation.Translat
 		ContextOverflow:    contextOverflow,
 		SuggestedChunkSize: c.suggestedChunkRunes,
 	})
+}
+
+func (c *Client) TranslateBatchBlockUnsplit(ctx context.Context, req translation.TranslateRequest) (string, error) {
+	if utf8.RuneCountInString(req.Text) > c.maxInputCharacters {
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	if err := translation.ValidateRequest(req, c.maxInputCharacters); err != nil {
+		return "", err
+	}
+	if err := c.validateProfileRequest(req); err != nil {
+		return "", err
+	}
+	fits, _, err := c.requestFits(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !fits {
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	value, err := c.translateOnce(ctx, req)
+	if contextOverflow(err) != nil {
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	var responseErr *modelResponseError
+	if errors.As(err, &responseErr) {
+		return "", &translation.BlockTranslationError{Err: err}
+	}
+	if err != nil {
+		return "", err
+	}
+	return translation.CleanResultForSource(value, req.Text), nil
 }
 
 func (c *Client) validateProfileRequest(req translation.TranslateRequest) error {
