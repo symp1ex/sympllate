@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sympllate/translator/internal/config"
+	"github.com/sympllate/translator/internal/logger"
 	"github.com/sympllate/translator/internal/translation"
 )
 
@@ -21,6 +23,8 @@ type TranslateRequest = translation.TranslateRequest
 type TranslateResult = translation.TranslateResult
 
 const ollamaRequestTokenOverhead = 256
+
+var errGenerationLength = errors.New("Ollama reached its generation limit before completing the translation")
 
 type Client struct {
 	endpoint           string
@@ -62,9 +66,20 @@ type generateOptions struct {
 }
 
 type generateResponse struct {
-	Response string `json:"response"`
-	Error    string `json:"error,omitempty"`
+	Response   string `json:"response"`
+	Error      string `json:"error,omitempty"`
+	DoneReason string `json:"done_reason"`
 }
+
+type responseMode int
+
+const (
+	rawCompletion responseMode = iota
+	textTranslation
+	imageTranslation
+)
+
+func (c *Client) BatchBlockTranslator() translation.BatchBlockTranslator { return c }
 
 func (c *Client) Translate(ctx context.Context, req TranslateRequest) (TranslateResult, error) {
 	if err := translation.ValidateRequest(req, c.maxInputCharacters); err != nil {
@@ -76,17 +91,59 @@ func (c *Client) Translate(ctx context.Context, req TranslateRequest) (Translate
 	if err != nil {
 		return TranslateResult{}, err
 	}
+	budget := c.inputTokenBudget()
 	text, err := translation.TranslateLongText(ctx, req, translation.LongTextOptions{
 		RequestFits:   c.requestFits,
 		TranslateOnce: c.translateOnce,
+		ContextOverflow: func(err error) error {
+			if errors.Is(err, errGenerationLength) {
+				return errGenerationLength
+			}
+			return nil
+		},
 		SuggestedChunkSize: func(text string, measuredTokens int) int {
-			return translation.SuggestedChunkRunes(text, measuredTokens, c.inputTokenBudget(), requestOverhead)
+			chunkRunes := translation.SuggestedChunkRunes(text, measuredTokens, budget, requestOverhead)
+			// Ollama's preflight always provides an estimate. Zero here means
+			// the model reached its output limit and the splitter is retrying.
+			if measuredTokens == 0 {
+				logger.Sympllate.Debugf("Ollama translation retry with smaller fragments: reason=length source_runes=%d max_chunk_runes=%d num_predict=%d", utf8.RuneCountInString(text), chunkRunes, c.numPredict)
+			}
+			return chunkRunes
 		},
 	})
 	if err != nil {
+		if errors.Is(err, errGenerationLength) {
+			logger.Sympllate.Warnf("Ollama translation failed: reason=length source_runes=%d num_ctx=%d num_predict=%d", utf8.RuneCountInString(req.Text), c.numCtx, c.numPredict)
+		}
 		return TranslateResult{}, err
 	}
 	return TranslateResult{Text: text}, nil
+}
+
+func (c *Client) TranslateBatchBlockUnsplit(ctx context.Context, req TranslateRequest) (string, error) {
+	if utf8.RuneCountInString(req.Text) > c.maxInputCharacters {
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	if err := translation.ValidateRequest(req, c.maxInputCharacters); err != nil {
+		return "", err
+	}
+	fits, estimate, err := c.requestFits(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if !fits {
+		logger.Sympllate.Debugf("Ollama marked block needs fragment translation: reason=input_budget estimated_tokens=%d input_budget=%d", estimate, c.inputTokenBudget())
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	text, err := c.translateOnce(ctx, req)
+	if errors.Is(err, errGenerationLength) {
+		logger.Sympllate.Debugf("Ollama marked block needs fragment translation: reason=length estimated_tokens=%d num_predict=%d", estimate, c.numPredict)
+		return "", translation.ErrUnsplitBlockLimit
+	}
+	if err != nil {
+		return "", err
+	}
+	return translation.CleanResultForSource(text, req.Text), nil
 }
 
 func (c *Client) translateOnce(ctx context.Context, req TranslateRequest) (string, error) {
@@ -94,7 +151,7 @@ func (c *Client) translateOnce(ctx context.Context, req TranslateRequest) (strin
 	if err != nil {
 		return "", err
 	}
-	return c.Complete(ctx, prompt)
+	return c.complete(ctx, prompt, textTranslation)
 }
 
 func (c *Client) requestFits(_ context.Context, req TranslateRequest) (bool, int, error) {
@@ -119,13 +176,16 @@ func (c *Client) inputTokenBudget() int {
 	return translation.SafeInputTokenBudget(c.numCtx, c.numPredict)
 }
 
-// Complete runs one raw TranslateGemma prompt. generate serializes all model
-// traffic, including Ollama vision calls.
+// Complete runs a caller-provided prompt and returns the model's completion.
 func (c *Client) Complete(ctx context.Context, prompt string) (string, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("model prompt is empty")
 	}
-	result, err := c.generate(ctx, generateRequest{Model: c.model, Prompt: prompt, Stream: false, KeepAlive: c.keepAlive, Options: c.options()}, false)
+	return c.complete(ctx, prompt, rawCompletion)
+}
+
+func (c *Client) complete(ctx context.Context, prompt string, mode responseMode) (string, error) {
+	result, err := c.generate(ctx, generateRequest{Model: c.model, Prompt: prompt, Stream: false, KeepAlive: c.keepAlive, Options: c.options()}, mode)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +204,7 @@ func (c *Client) TranslateImage(ctx context.Context, req translation.ImageTransl
 	result, err := c.generate(ctx, generateRequest{
 		Model: c.model, Prompt: prompt, Images: []string{validated.DataBase64}, Stream: false,
 		KeepAlive: c.keepAlive, Options: c.options(),
-	}, true)
+	}, imageTranslation)
 	if err != nil {
 		if isUnsupportedVisionError(err) {
 			return translation.ImageTranslateResult{}, fmt.Errorf("the configured Ollama model %q does not support image input: %w", c.model, err)
@@ -164,7 +224,7 @@ func (c *Client) options() generateOptions {
 	return generateOptions{Temperature: c.temperature, NumCtx: c.numCtx, NumPredict: c.numPredict}
 }
 
-func (c *Client) generate(ctx context.Context, request generateRequest, allowEmpty bool) (TranslateResult, error) {
+func (c *Client) generate(ctx context.Context, request generateRequest, mode responseMode) (TranslateResult, error) {
 	c.requestMu.Lock()
 	defer c.requestMu.Unlock()
 	payload, err := json.Marshal(request)
@@ -191,7 +251,7 @@ func (c *Client) generate(ctx context.Context, request generateRequest, allowEmp
 	if err != nil {
 		return TranslateResult{}, fmt.Errorf("read Ollama response: %w", err)
 	}
-	return parseResponse(response.StatusCode, body, allowEmpty)
+	return parseResponse(response.StatusCode, body, mode)
 }
 
 func BuildPrompt(text, source, target string) (string, error) {
@@ -199,18 +259,18 @@ func BuildPrompt(text, source, target string) (string, error) {
 }
 
 func ParseResponse(statusCode int, body []byte) (TranslateResult, error) {
-	return parseResponse(statusCode, body, false)
+	return parseResponse(statusCode, body, rawCompletion)
 }
 
 func ParseImageResponse(statusCode int, body []byte) (translation.ImageTranslateResult, error) {
-	result, err := parseResponse(statusCode, body, true)
+	result, err := parseResponse(statusCode, body, imageTranslation)
 	if err != nil {
 		return translation.ImageTranslateResult{}, err
 	}
 	return translation.ImageTranslateResult{Text: translation.NormalizeImageTranslation(result.Text)}, nil
 }
 
-func parseResponse(statusCode int, body []byte, allowEmpty bool) (TranslateResult, error) {
+func parseResponse(statusCode int, body []byte, mode responseMode) (TranslateResult, error) {
 	var decoded generateResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		if statusCode < 200 || statusCode >= 300 {
@@ -231,8 +291,11 @@ func parseResponse(statusCode int, body []byte, allowEmpty bool) (TranslateResul
 	if decoded.Error != "" {
 		return TranslateResult{}, errors.New(decoded.Error)
 	}
+	if mode == textTranslation && decoded.DoneReason == "length" {
+		return TranslateResult{}, errGenerationLength
+	}
 	result := translation.CleanResult(decoded.Response)
-	if result == "" && !allowEmpty {
+	if result == "" && mode != imageTranslation {
 		return TranslateResult{}, errors.New("Ollama returned an empty translation")
 	}
 	return TranslateResult{Text: result}, nil

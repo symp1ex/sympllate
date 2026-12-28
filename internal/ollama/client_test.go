@@ -8,9 +8,13 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +51,7 @@ func TestTranslateImageRequestAndResponse(t *testing.T) {
 		if !strings.Contains(request.Prompt, "Do not describe the image") || request.Stream {
 			t.Errorf("unexpected image request: %+v", request)
 		}
-		_, _ = w.Write([]byte(`{"response":"Привет"}`))
+		_, _ = w.Write([]byte(`{"response":"Привет","done_reason":"length"}`))
 	}))
 	defer server.Close()
 	cfg := config.Default().Ollama
@@ -360,6 +364,140 @@ func TestLongTranslationPropagatesChunkError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "chunk failed") || calls != 2 {
 		t.Fatalf("Translate() error = %v; provider calls = %d", err, calls)
 	}
+}
+
+func TestTranslateRetriesLengthWithSmallerFragments(t *testing.T) {
+	const source = "First.\n\nOther."
+	var calls []string
+	var mu sync.Mutex
+	client := newHTTPTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var request generateRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		text := ollamaPromptSource(t, request.Prompt)
+		mu.Lock()
+		calls = append(calls, text)
+		mu.Unlock()
+		if text == source {
+			_, _ = io.WriteString(w, `{"response":"Unfinished translation","done_reason":"length"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(generateResponse{Response: strings.ToUpper(text), DoneReason: "stop"})
+	})
+	result, err := client.Translate(t.Context(), TranslateRequest{Text: source, Source: "en", Target: "ru"})
+	if err != nil || result.Text != "FIRST.\n\nOTHER." {
+		t.Fatalf("Translate() = %q, %v", result.Text, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{source, "First.", "Other."}; !slices.Equal(calls, want) {
+		t.Fatalf("requests = %q, want %q", calls, want)
+	}
+}
+
+func TestTranslateLengthExhaustionReturnsError(t *testing.T) {
+	var calls atomic.Int32
+	client := newHTTPTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"response":"partial","done_reason":"length"}`)
+	})
+	result, err := client.Translate(t.Context(), TranslateRequest{Text: "äb", Source: "en", Target: "ru"})
+	if !errors.Is(err, errGenerationLength) || result.Text != "" || calls.Load() != 2 {
+		t.Fatalf("Translate() = %q, %v, calls = %d", result.Text, err, calls.Load())
+	}
+}
+
+func TestTranslateBatchBlockUnsplitReturnsLimitOnTruncation(t *testing.T) {
+	var calls atomic.Int32
+	client := newHTTPTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"response":"","done_reason":"length"}`)
+	})
+	text, err := client.TranslateBatchBlockUnsplit(t.Context(), TranslateRequest{Text: "Before ⟦MD1⟧ after", Source: "en", Target: "ru"})
+	if !errors.Is(err, translation.ErrUnsplitBlockLimit) || text != "" || calls.Load() != 1 {
+		t.Fatalf("TranslateBatchBlockUnsplit() = %q, %v, calls = %d", text, err, calls.Load())
+	}
+}
+
+func TestTranslateDoesNotRetryRequestFailures(t *testing.T) {
+	for _, tc := range []string{"cancel", "timeout", "transport", "HTTP", "server payload"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			client := newHTTPTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				switch tc {
+				case "cancel":
+					cancel()
+					<-r.Context().Done()
+				case "timeout":
+					<-r.Context().Done()
+				case "transport":
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Errorf("hijack: %v", err)
+						return
+					}
+					_ = conn.Close()
+				case "HTTP":
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"error":"server error","done_reason":"length"}`)
+				case "server payload":
+					_, _ = io.WriteString(w, `{"error":"server error","done_reason":"length"}`)
+				}
+			})
+			if tc == "timeout" {
+				client.httpClient.Timeout = 200 * time.Millisecond
+			}
+			req := TranslateRequest{Text: "May never be translated", Source: "en", Target: "ru"}
+			result, err := client.Translate(ctx, req)
+			if err == nil || errors.Is(err, errGenerationLength) || result.Text != "" || calls.Load() != 1 {
+				t.Fatalf("Translate() = %q, %v, calls = %d", result.Text, err, calls.Load())
+			}
+			if tc == "cancel" {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("error = %v, want cancellation", err)
+				}
+				return
+			}
+			want := map[string]string{
+				"timeout": "Ollama did not respond in time", "transport": "Ollama is unavailable at",
+				"HTTP": "Ollama returned HTTP 500: server error", "server payload": "server error",
+			}
+			if !strings.Contains(err.Error(), want[tc]) {
+				t.Fatalf("error = %v, want %q", err, want[tc])
+			}
+		})
+	}
+}
+
+func TestCompleteKeepsRawResponseHandling(t *testing.T) {
+	const body = `{"response":"{\"answer\":\"value\"}","done_reason":"length"}`
+	client := newHTTPTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})
+	text, err := client.Complete(t.Context(), "raw prompt")
+	if err != nil || text != `{"answer":"value"}` {
+		t.Fatalf("Complete() = %q, %v", text, err)
+	}
+}
+
+func newHTTPTestClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	cfg := config.Default().Ollama
+	cfg.BaseURL = server.URL
+	client, err := New(cfg, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
 }
 
 func ollamaPromptSource(t *testing.T, prompt string) string {

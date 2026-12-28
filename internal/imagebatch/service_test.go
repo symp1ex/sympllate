@@ -11,13 +11,18 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sympllate/translator/internal/config"
 	"github.com/sympllate/translator/internal/ocr"
+	"github.com/sympllate/translator/internal/ollama"
 	"github.com/sympllate/translator/internal/translation"
 	"golang.org/x/image/font/gofont/goregular"
 )
@@ -29,6 +34,56 @@ type fakeBatchOCR struct {
 	err        error
 	block      bool
 	calls      int
+}
+
+func TestOllamaImageBatchTranslatesRecognizedText(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Prompt string   `json:"prompt"`
+			Images []string `json:"images"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode Ollama request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/api/generate" || len(request.Images) != 0 ||
+			!strings.HasSuffix(request.Prompt, "Source text (JSON string):\n\"Source\"") {
+			t.Error("expected an Ollama text translation request for the OCR paragraph")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"response":"Перевод","done_reason":"stop"}`)
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	cfg.Ollama.BaseURL = server.URL
+	client, err := ollama.New(cfg.Ollama, cfg.Limits.MaxInputCharacters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	imagePath := writeBatchImage(t, dir, "page.png")
+	service := newBatchTestService(t, dir, &fakeBatchOCR{}, client)
+	defer service.Close()
+	selection, err := service.SelectFiles([]string{imagePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := service.Start(StartImageBatchRequest{SelectionID: selection.ID, Source: "en", Target: "ru"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := waitBatch(t, service, id)
+	if status.State != "completed" || status.Translated != 1 {
+		t.Fatalf("image batch = %+v", status)
+	}
+	var document TranslationDocument
+	readJSON(t, filepath.Join(status.OutputDirectory, "translations", "page.translation.json"), &document)
+	if document.Status != "translated" || len(document.Blocks) != 1 ||
+		document.Blocks[0].ID != "p1-b1-par1" || document.Blocks[0].TranslatedText != "Перевод" {
+		t.Fatalf("image translation = %+v", document)
+	}
 }
 
 func (f *fakeBatchOCR) Capability() translation.ImageCapability {
