@@ -33,7 +33,9 @@ type markdownRange struct{ start, end int }
 
 type markdownBlock struct {
 	spans      []markdownRange
+	boundaries []markdownBoundaryRun
 	table      bool
+	marked     bool
 	translated []string
 }
 
@@ -69,15 +71,19 @@ func markdownBlocks(ctx context.Context, root ast.Node, source []byte, keepHeadi
 		if !enter {
 			return ast.WalkContinue, nil
 		}
-		switch node.Kind() {
-		case ast.KindParagraph, ast.KindTextBlock, ast.KindHeading, gfm.KindTableCell:
-		default:
+		if !markdownTextContainer(node) {
 			return ast.WalkContinue, nil
 		}
 		if keepHeadings[node] {
 			return ast.WalkSkipChildren, nil
 		}
 		block := markdownBlock{table: node.Kind() == gfm.KindTableCell}
+		boundaries, err := markdownBoundaryRuns(ctx, node, source)
+		if err != nil {
+			return ast.WalkStop, err
+		}
+		block.boundaries = boundaries
+		boundaryIndex := 0
 		lines := node.Lines()
 		lineIndex := 0
 		var run markdownRange
@@ -89,13 +95,21 @@ func markdownBlocks(ctx context.Context, root ast.Node, source []byte, keepHeadi
 			for len(templates) > 0 && templates[0][1] <= run.start {
 				templates = templates[1:]
 			}
-			block.spans = appendMarkdownText(block.spans, source, run, templates)
+			for boundaryIndex < len(boundaries) && boundaries[boundaryIndex].end <= run.start {
+				boundaryIndex++
+			}
+			if boundaryIndex < len(boundaries) && boundaries[boundaryIndex].markdownRange == run {
+				editable := appendMarkdownText(nil, source, run, templates)
+				block.spans = boundaries[boundaryIndex].appendProse(block.spans, source, editable)
+			} else {
+				block.spans = appendMarkdownText(block.spans, source, run, templates)
+			}
 			if spanCount+len(block.spans) > maxTextBlocks {
 				return errors.New("Markdown contains too many text fragments")
 			}
 			return nil
 		}
-		err := ast.Walk(node, func(child ast.Node, enter bool) (ast.WalkStatus, error) {
+		err = ast.Walk(node, func(child ast.Node, enter bool) (ast.WalkStatus, error) {
 			if !enter {
 				return ast.WalkContinue, nil
 			}
@@ -179,21 +193,22 @@ func appendMarkdownText(spans []markdownRange, source []byte, span markdownRange
 }
 
 func appendMarkdownProse(spans []markdownRange, source []byte, start, end int) []markdownRange {
-	add := func(start, end int) {
-		value := source[start:end]
-		trimmed := bytes.TrimLeftFunc(value, unicode.IsSpace)
-		start += len(value) - len(trimmed)
-		trimmed = bytes.TrimRightFunc(trimmed, unicode.IsSpace)
-		if bytes.ContainsFunc(trimmed, unicode.IsLetter) {
-			spans = append(spans, markdownRange{start, start + len(trimmed)})
-		}
-	}
 	base := start
 	for _, link := range txtLink.FindAllIndex(source[start:end], -1) {
-		add(start, base+link[0])
+		spans = appendMarkdownProseRange(spans, source, start, base+link[0])
 		start = base + link[1]
 	}
-	add(start, end)
+	return appendMarkdownProseRange(spans, source, start, end)
+}
+
+func appendMarkdownProseRange(spans []markdownRange, source []byte, start, end int) []markdownRange {
+	value := source[start:end]
+	trimmed := bytes.TrimLeftFunc(value, unicode.IsSpace)
+	start += len(value) - len(trimmed)
+	trimmed = bytes.TrimRightFunc(trimmed, unicode.IsSpace)
+	if bytes.ContainsFunc(trimmed, unicode.IsLetter) {
+		spans = append(spans, markdownRange{start, start + len(trimmed)})
+	}
 	return spans
 }
 
@@ -227,6 +242,16 @@ func markdownStructure(ctx context.Context, root ast.Node, source []byte) ([]str
 			return ast.WalkContinue, nil
 		}
 		shape = append(shape, node.Kind().String())
+		if markdownTextContainer(node) {
+			runs, err := markdownBoundaryRuns(ctx, node, source)
+			if err != nil {
+				return ast.WalkStop, err
+			}
+			for _, run := range runs {
+				_, signature := run.inspect(source[run.start:run.end])
+				shape = append(shape, fmt.Sprintf("boundary:%d:%d:%q", run.left, run.right, signature))
+			}
+		}
 		for _, attribute := range node.Attributes() {
 			shape = append(shape, fmt.Sprintf("%q=%q", attribute.Name, attribute.Value))
 		}

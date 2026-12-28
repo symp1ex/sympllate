@@ -67,7 +67,7 @@ func (p processor) processMarkdown(ctx context.Context, file *os.File, size int6
 			return "", nil, err
 		}
 		stage("translate")
-		if err := p.translateMarkdownBlocks(ctx, body, blocks, request, prefix); err != nil {
+		if err := p.translateMarkdownBlocks(ctx, body, blocks, request, prefix, nil); err != nil {
 			return "", nil, err
 		}
 		stage("save")
@@ -83,13 +83,31 @@ func (p processor) processMarkdown(ctx context.Context, file *os.File, size int6
 			_, resolved, err := markdownAnchors(ctx, parsed, candidate, filename)
 			return slices.Equal(resolved, anchors), err
 		}
-		var skipped int
+		var skipped []int
 		output, skipped, err = restoreMarkdown(body, blocks, validate)
 		if err != nil {
 			return "", nil, err
 		}
-		if skipped != 0 {
-			warnings = append(warnings, fmt.Sprintf("Kept %d Markdown text block(s) because the translation could not be restored safely", skipped))
+		var retry []int
+		for _, i := range skipped {
+			if blocks[i].marked && len(blocks[i].boundaries) != 0 {
+				retry = append(retry, i)
+			}
+			clear(blocks[i].translated)
+		}
+		if len(retry) != 0 {
+			stage("translate")
+			if err := p.translateMarkdownBlocks(ctx, body, blocks, request, prefix, retry); err != nil {
+				return "", nil, err
+			}
+			stage("save")
+			output, skipped, err = restoreMarkdown(body, blocks, validate)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		if len(skipped) != 0 {
+			warnings = append(warnings, fmt.Sprintf("Kept %d Markdown text block(s) because the translation could not be restored safely", len(skipped)))
 		}
 	} else {
 		stage("save")
@@ -111,31 +129,55 @@ type markdownContextTranslator interface {
 	TranslateUnsplitBlock(context.Context, string, string, translation.TranslationBlock) (string, error)
 }
 
-func (p processor) translateMarkdownBlocks(ctx context.Context, body []byte, blocks []markdownBlock, request Request, prefixBytes int) error {
+func (p processor) translateMarkdownBlocks(ctx context.Context, body []byte, blocks []markdownBlock, request Request, prefixBytes int, retry []int) error {
 	contextTranslator, _ := p.text.(markdownContextTranslator)
 	type fragment struct{ block, index int }
 	var pending []fragment
 	// Budget actual escaped output plus the sum of positive growth so that
 	// any subset of replacements also fits when validation rolls back a block.
 	remaining := maxMarkdownOutputBytes - len(body) - prefixBytes
-	store := func(block *markdownBlock, index int, value string) error {
+	growth := func(block *markdownBlock, index int) int {
+		span := block.spans[index]
+		return max(0, len(block.translated[index])-(span.end-span.start))
+	}
+	prepare := func(block *markdownBlock, index int, value string) error {
 		if len(value) > maxMarkdownOutputBytes {
 			return errMarkdownOutputLimit
 		}
 		span := block.spans[index]
-		value = markdownReplacement(body[span.start:span.end], value, block.table)
-		remaining -= max(0, len(value)-(span.end-span.start))
+		block.translated[index] = markdownReplacement(body[span.start:span.end], value, block.table)
+		remaining -= growth(block, index)
 		if remaining < 0 {
 			return errMarkdownOutputLimit
 		}
-		block.translated[index] = value
 		return nil
 	}
-	for index := range blocks {
+	discard := func(block *markdownBlock) {
+		for i := range block.translated {
+			remaining += growth(block, i)
+		}
+		clear(block.translated)
+	}
+	indices := retry
+	if retry == nil {
+		indices = make([]int, len(blocks))
+		for i := range blocks {
+			indices[i] = i
+		}
+	} else {
+		contextTranslator = nil
+		for i := range blocks {
+			for j := range blocks[i].translated {
+				remaining -= growth(&blocks[i], j)
+			}
+		}
+	}
+	for _, index := range indices {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		block := &blocks[index]
+		block.marked = false
 		block.translated = make([]string, len(block.spans))
 		if contextTranslator != nil && len(block.spans) > 1 {
 			parts, err := translateMarkedMarkdown(ctx, contextTranslator, body, *block, request, index)
@@ -144,11 +186,15 @@ func (p processor) translateMarkdownBlocks(ctx context.Context, body []byte, blo
 			}
 			if parts != nil {
 				for i, value := range parts {
-					if err := store(block, i, value); err != nil {
+					if err := prepare(block, i, value); err != nil {
 						return err
 					}
 				}
-				continue
+				if block.safeBoundaries(body) {
+					block.marked = true
+					continue
+				}
+				discard(block)
 			}
 		}
 		for i := range block.spans {
@@ -183,8 +229,13 @@ func (p processor) translateMarkdownBlocks(ctx context.Context, body []byte, blo
 			byID[value.ID] = value.Text
 		}
 		for i, item := range batch {
-			if err := store(&blocks[item.block], item.index, byID[input[i].ID]); err != nil {
+			block := &blocks[item.block]
+			if err := prepare(block, item.index, byID[input[i].ID]); err != nil {
 				return err
+			}
+			// A block's fragments are consecutive, even across provider batches.
+			if item.index == len(block.spans)-1 && (slices.Contains(block.translated, "") || !block.safeBoundaries(body)) {
+				discard(block)
 			}
 		}
 	}
@@ -271,12 +322,12 @@ func markdownReplacement(raw []byte, value string, table bool) string {
 
 // Validate the entire reassembled document. On mismatch, bisect the proposed
 // edits with a bounded number of reparses, retaining each verified subset.
-func restoreMarkdown(body []byte, blocks []markdownBlock, validate func([]byte) (bool, error)) ([]byte, int, error) {
+func restoreMarkdown(body []byte, blocks []markdownBlock, validate func([]byte) (bool, error)) ([]byte, []int, error) {
 	var changed []int
-	skipped := 0
+	var skipped []int
 	for i, block := range blocks {
 		if slices.Contains(block.translated, "") {
-			skipped++
+			skipped = append(skipped, i)
 			continue
 		}
 		for j, span := range block.spans {
@@ -318,7 +369,7 @@ func restoreMarkdown(body []byte, blocks []markdownBlock, validate func([]byte) 
 		assembled.Write(body[position:])
 		valid, err := validate(assembled.Bytes())
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		if valid {
 			output = assembled.Bytes()
@@ -328,14 +379,14 @@ func restoreMarkdown(body []byte, blocks []markdownBlock, validate func([]byte) 
 			active[index] = false
 		}
 		if len(indices) == 1 {
-			skipped++
+			skipped = append(skipped, indices[0])
 			continue
 		}
 		middle := len(indices) / 2
 		queue = append(queue, indices[:middle], indices[middle:])
 	}
 	for _, indices := range queue {
-		skipped += len(indices)
+		skipped = append(skipped, indices...)
 	}
 	return output, skipped, nil
 }
