@@ -310,7 +310,7 @@ textarea[readonly] { background: var(--surface-container); }
 .actions { min-height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .batch-window-launcher { width: 38px; height: 36px; flex: 0 0 38px; display: inline-grid; place-items: center; padding: 0; }
 .batch-window-launcher svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.batch-window-shell { width: 100%; height: 100%; min-height: 0; overflow: auto; padding: 18px; }
+.batch-window-shell { width: 100%; height: 100%; min-height: 0; overflow: auto; padding: 3px; }
 .batch-panel { min-height: 100%; padding: 16px; border: 1px solid var(--outline-variant); border-radius: var(--radius-large); background: var(--surface-container); }
 .batch-heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .batch-heading-row h2 { margin: 0; color: var(--on-surface); font-size: 16px; font-weight: 600; }
@@ -318,6 +318,10 @@ textarea[readonly] { background: var(--surface-container); }
 .batch-options { display: grid; justify-items: end; gap: 7px; }
 .batch-debug { display: flex; align-items: center; gap: 7px; color: var(--on-surface-variant); font-size: 12px; white-space: nowrap; }
 .batch-debug input { accent-color: var(--primary); }
+.word-batch-heading { align-items: center; }
+.word-batch-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 14px; }
+.word-batch-encoding { display: flex; align-items: center; gap: 7px; color: var(--on-surface-variant); font-size: 12px; }
+.word-batch-encoding select { width: 124px; min-height: 30px; padding: 4px 8px; font: inherit; }
 .batch-picker-row { display: flex; align-items: center; gap: 9px; margin-top: 13px; }
 .batch-selection { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-surface-variant); font-size: 12px; }
 .batch-language-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: end; gap: 12px; margin-top: 12px; }
@@ -467,6 +471,8 @@ input[type="checkbox"]:disabled { accent-color: var(--disabled-content); }
   .settings-block { padding: 16px; }
   .batch-heading-row, .batch-picker-row { align-items: stretch; flex-direction: column; }
   .batch-options { justify-items: start; }
+  .word-batch-heading { align-items: flex-start; gap: 10px; }
+  .word-batch-options { justify-content: flex-start; }
   .batch-language-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .batch-language-row > button:last-child { grid-column: 1 / -1; }
 }

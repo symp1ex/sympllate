@@ -124,14 +124,14 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
   return (
     <main className="batch-window-shell">
       <section className="batch-panel" aria-label="Batch file translation">
-        <div className="batch-heading-row">
+        <div className="batch-heading-row word-batch-heading">
           <button type="button" disabled={disabled} onClick={() => void choose()}>Select files</button>
-          <div className="batch-options">
+          <div className="word-batch-options">
             <label className="batch-debug">
               <input type="checkbox" checked={translateImages} disabled={disabled} onChange={(event) => setTranslateImages(event.target.checked)} />
               Translate images in documents
             </label>
-            <label className="language-select">
+            <label className="word-batch-encoding">
               <span>TXT encoding</span>
               <select value={txtEncoding} disabled={disabled} onChange={(event) => {
                 const encoding = txtEncodings.find(({ value }) => value === event.target.value)
