@@ -223,17 +223,18 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 		container := parent.Bounds
 		alignment, verticalAlignment := chooseAlignment(paragraph, transform, container)
 		fontEstimate := fontEstimates[index]
+		var inkReason string
 		if paddleGeometry {
-			reason, err := refineShortLabelTypography(source, r.fonts, paragraph, transform, r.config.MinimumFontSize, &fontEstimate)
+			inkReason, err = refineShortLabelTypography(source, r.fonts, paragraph, transform, r.config.MinimumFontSize, &fontEstimate)
 			if err != nil {
 				return RenderDocument{}, fmt.Errorf("estimate source font size for block %s: %w", paragraph.ID, err)
 			}
-			if reason != "" {
+			if inkReason != "" {
 				decision := "retained"
 				if fontEstimate.VisibleInkBox != nil {
 					decision = "adjusted"
 				}
-				appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: decision, Reason: reason, Strategy: "visible_ink_bounds"})
+				appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: decision, Reason: inkReason, Strategy: "visible_ink_bounds"})
 			}
 		}
 		preferredFontSize := fontEstimate.FontSize
@@ -292,6 +293,33 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 				appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: "adjusted", Reason: local.FallbackReason, Strategy: "control_ink_bounds"})
 				if len(placements) > 1 {
 					appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "layout", Decision: "split", Reason: "distinct_control_rows", Strategy: local.FallbackReason})
+				}
+			}
+		}
+		if paddleGeometry && inkReason == "" && controlCleanup == nil && parent.Type != "control_row" && fit.Fits && len(fit.Lines) == 1 {
+			size, ink, err := r.paddedShortLabelSize(source, edges, paragraph, transform, preferredFontSize, fit)
+			if err != nil {
+				return RenderDocument{}, fmt.Errorf("check fitted font size for block %s: %w", paragraph.ID, err)
+			}
+			if size > 0 {
+				box, smaller, err := r.fitBlockWithin(ctx, block.TranslatedText, size, 1, fontEstimate.LineStep, alignment, layoutBase, protectedRegions, -1, activeTextRegions, width, height, parent.Bounds)
+				if err != nil {
+					return RenderDocument{}, fmt.Errorf("layout short label %s: %w", paragraph.ID, err)
+				}
+				if smaller.Fits && len(smaller.Lines) == 1 {
+					height, err := textInkHeight(r.fonts, smaller.Lines[0], smaller.FontSize)
+					if err != nil {
+						return RenderDocument{}, fmt.Errorf("check corrected font size for block %s: %w", paragraph.ID, err)
+					}
+					// Reject a refit that shrinks the visible strokes past the source.
+					if height >= ink.Height-1 && height <= ink.Height+shortLabelInkTolerance {
+						fontEstimate.BeforeInkFontSize = preferredFontSize
+						fontEstimate.FontSize, preferredFontSize = size, size
+						fontEstimate.VisibleInkBox = &ink
+						textBox, fit = box, smaller
+						lineLayouts = positionTextLines(fit, textBox, alignment, verticalAlignment, r.config.HorizontalTextPadding, r.config.VerticalTextPadding)
+						appendBlockFate(&document, paragraph.ID, BlockFateEvent{Stage: "typography", Decision: "adjusted", Reason: "padded_ocr_box", Strategy: "visible_ink_bounds"})
+					}
 				}
 			}
 		}
