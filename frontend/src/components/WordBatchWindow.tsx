@@ -129,7 +129,7 @@ export function WordBatchWindow({ config, languages }: { config: ClientConfig; l
           <div className="word-batch-options">
             <label className="batch-debug">
               <input type="checkbox" checked={translateImages} disabled={disabled} onChange={(event) => setTranslateImages(event.target.checked)} />
-              Translate images in documents
+              Translate images in .doc/.docx
             </label>
             <label className="word-batch-encoding">
               <span>TXT encoding</span>
