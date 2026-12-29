@@ -33,6 +33,10 @@ func ContrastRatio(foreground, background color.NRGBA) float64 {
 }
 
 func SampleBackground(ctx context.Context, source *image.NRGBA, box ocrBox, ringWidth, minimumSamples, maximumSamples int) (BackgroundSample, error) {
+	return sampleBackgroundWithin(ctx, source, box, ringWidth, minimumSamples, maximumSamples, image.Rectangle{})
+}
+
+func sampleBackgroundWithin(ctx context.Context, source *image.NRGBA, box ocrBox, ringWidth, minimumSamples, maximumSamples int, bounds image.Rectangle) (BackgroundSample, error) {
 	if source == nil || ringWidth <= 0 || maximumSamples <= 0 {
 		return BackgroundSample{}, errors.New("invalid background sample request")
 	}
@@ -41,6 +45,9 @@ func SampleBackground(ctx context.Context, source *image.NRGBA, box ocrBox, ring
 		return BackgroundSample{}, errors.New("cleanup box is outside the image")
 	}
 	outer := boxFromOCR(ExpandBox(box.toOCR(), CleanupPadding{Horizontal: ringWidth, Vertical: ringWidth}, source.Bounds().Dx(), source.Bounds().Dy()))
+	if !bounds.Empty() {
+		outer = boxFromOCR(boxForRectangle(ocrRectangle(outer.toOCR()).Intersect(bounds)))
+	}
 	pixels, err := collectRingPixels(ctx, source, box, outer, maximumSamples)
 	fallback := false
 	if err != nil {

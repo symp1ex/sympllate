@@ -9,7 +9,10 @@ import (
 	"github.com/sympllate/translator/internal/ocr"
 )
 
-const structuralEdgeSupport = 0.62
+const (
+	structuralEdgeSupport = 0.62
+	horizontalDividers    = "horizontal_dividers"
+)
 
 type structuralEdgeMap struct {
 	width, height int
@@ -34,6 +37,12 @@ func inferStructuralParentsFromEdges(edges structuralEdgeMap, paragraphs []ocr.O
 			}
 			parents[index] = parent
 			continue
+		}
+		if len(paragraphs[index].Lines) > 1 {
+			if bounds, ok := edges.sectionBetweenDividers(base, lineHeight); ok {
+				parents[index] = newStructuralParent("bounded_region", bounds, horizontalDividers, edges.width, edges.height)
+				continue
+			}
 		}
 		if bounds, column, ok := inferDocumentColumn(base, geometries, edges.width, edges.height); ok {
 			parent := newStructuralParent("document_column", bounds, "ocr_column_cluster", edges.width, edges.height)
@@ -138,13 +147,33 @@ func (edges structuralEdgeMap) enclosingRectangle(base ocr.OCRBox, lineHeight in
 }
 
 func (edges structuralEdgeMap) findHorizontal(start, limit, step, x0, x1 int) int {
+	return edges.findHorizontalWithSupport(start, limit, step, x0, x1, structuralEdgeSupport)
+}
+
+func (edges structuralEdgeMap) sectionBetweenDividers(base ocr.OCRBox, lineHeight int) (ocr.OCRBox, bool) {
+	// A pair of nearby rules spanning most of the image is strong evidence
+	// of a section. Keep the source margins when the rules have no side walls.
+	if base.Width*3 < edges.width*2 {
+		return ocr.OCRBox{}, false
+	}
+	x0, x1 := base.X, base.X+base.Width
+	top := edges.findHorizontalWithSupport(base.Y-1, base.Y-lineHeight, -1, x0, x1, .9)
+	end := base.Y + base.Height
+	bottom := edges.findHorizontalWithSupport(end, end+lineHeight, 1, x0, x1, .9)
+	if top < 0 || bottom < 0 {
+		return ocr.OCRBox{}, false
+	}
+	return ocr.OCRBox{X: base.X, Y: top + 1, Width: base.Width, Height: bottom - top - 1}, true
+}
+
+func (edges structuralEdgeMap) findHorizontalWithSupport(start, limit, step, x0, x1 int, support float64) int {
 	x0, x1 = max(0, x0), min(edges.width, x1)
 	for y := start; y >= 0 && y < edges.height; y += step {
 		if (step < 0 && y < limit) || (step > 0 && y > limit) {
 			break
 		}
 		row := y * (edges.width + 1)
-		if float64(edges.horizontal[row+x1]-edges.horizontal[row+x0])/float64(max(1, x1-x0)) >= structuralEdgeSupport {
+		if float64(edges.horizontal[row+x1]-edges.horizontal[row+x0])/float64(max(1, x1-x0)) >= support {
 			return y
 		}
 	}

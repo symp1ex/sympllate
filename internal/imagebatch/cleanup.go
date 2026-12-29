@@ -495,6 +495,12 @@ func buildTextMask(ctx context.Context, source *image.NRGBA, block RenderBlock) 
 
 func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlock, config cleanupMaskConfig) (maskBuildResult, error) {
 	result := maskBuildResult{}
+	searchLimit := source.Bounds()
+	boundedSection := block.StructuralParentDetection == horizontalDividers
+	if boundedSection {
+		section := ocrRectangle(block.StructuralParentBounds)
+		searchLimit = searchLimit.Intersect(image.Rect(searchLimit.Min.X, section.Min.Y, searchLimit.Max.X, section.Max.Y))
+	}
 	regions := block.CleanupRegions
 	if len(regions) == 0 {
 		fallback := block.SourceBox
@@ -512,7 +518,7 @@ func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlo
 		}
 		valid = append(valid, region)
 		search := ExpandBox(region.Box, cleanupSearchPadding(region, config), source.Bounds().Dx(), source.Bounds().Dy())
-		searchBounds := ocrRectangle(search).Intersect(source.Bounds())
+		searchBounds := ocrRectangle(search).Intersect(searchLimit)
 		if maskBounds.Empty() {
 			maskBounds = searchBounds
 		} else {
@@ -541,7 +547,7 @@ func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlo
 		result.regionBox = unionOCRBox(result.regionBox, box)
 		fillMaskRectangle(result.regionMask, ocrRectangle(box))
 		search := ExpandBox(box, cleanupSearchPadding(region, config), source.Bounds().Dx(), source.Bounds().Dy())
-		searchBounds := ocrRectangle(search).Intersect(source.Bounds())
+		searchBounds := ocrRectangle(search).Intersect(searchLimit)
 		allowed := image.NewGray(searchBounds)
 		fillMaskRectangle(allowed, searchBounds)
 		candidate := image.NewGray(searchBounds)
@@ -565,8 +571,14 @@ func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlo
 		}
 		textHeight := cleanupTextHeight(region)
 		lineProtection := detectProtectedLinePixels(graphicsCandidate, textHeight, config)
-		mergeMask(result.rejectedMask, lineProtection)
+		flatSectionWord := boundedSection && block.CleanupSafe && block.CleanupMode == CleanupSolid && region.Level == "word"
 		for _, component := range connectedComponents(lineProtection) {
+			if flatSectionWord && isAttachedTextStroke(component.bounds, graphicsCandidate, ocrRectangle(box)) {
+				for _, point := range component.pixels {
+					lineProtection.SetGray(point.X, point.Y, color.Gray{})
+				}
+				continue
+			}
 			reason := "graphics_line_network"
 			if component.bounds.Dx() >= component.bounds.Dy()*2 {
 				reason = "horizontal_graphics"
@@ -575,6 +587,7 @@ func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlo
 			}
 			result.rejections = append(result.rejections, componentRejection(component, reason))
 		}
+		mergeMask(result.rejectedMask, lineProtection)
 		componentCandidates := subtractMask(candidate, lineProtection)
 		strictCore := image.NewGray(searchBounds)
 		localProtected := image.NewGray(searchBounds)
@@ -597,7 +610,7 @@ func buildSafeTextMask(ctx context.Context, source *image.NRGBA, block RenderBlo
 		mergeMask(result.protectedMask, localProtected)
 		mergeMask(result.strictTextCoreMask, strictCore)
 
-		fringe, err := recoverTextFringe(ctx, source, strictCore, allowed, localProtected, foreground, background, cleanupFringeDistance(region, config), config.FringeBackgroundDelta)
+		fringe, err := recoverTextFringe(ctx, source, strictCore, allowed, localProtected, foreground, background, cleanupFringeDistance(region, config), config.FringeBackgroundDelta, flatSectionWord)
 		if err != nil {
 			return maskBuildResult{}, err
 		}
@@ -752,7 +765,7 @@ func componentTouchesMask(component maskComponent, mask *image.Gray) bool {
 	return false
 }
 
-func recoverTextFringe(ctx context.Context, source *image.NRGBA, strictCore, allowed, protected *image.Gray, foreground, background color.NRGBA, maxDistance int, backgroundDelta float64) (*image.Gray, error) {
+func recoverTextFringe(ctx context.Context, source *image.NRGBA, strictCore, allowed, protected *image.Gray, foreground, background color.NRGBA, maxDistance int, backgroundDelta float64, flatSectionWord bool) (*image.Gray, error) {
 	bounds := strictCore.Bounds()
 	recovered := image.NewGray(bounds)
 	if maxDistance <= 0 {
@@ -797,7 +810,13 @@ func recoverTextFringe(ctx context.Context, source *image.NRGBA, strictCore, all
 			if distances[index] >= 0 {
 				continue
 			}
-			if !isPossibleTextFringe(source.NRGBAAt(next.X, next.Y), foreground, background, backgroundDelta) {
+			pixel := source.NRGBAAt(next.X, next.Y)
+			if flatSectionWord {
+				// Subpixel antialiasing can differ in hue from the text core.
+				if colorDelta(pixel, background) < backgroundDelta {
+					continue
+				}
+			} else if !isPossibleTextFringe(pixel, foreground, background, backgroundDelta) {
 				continue
 			}
 			distances[index] = distance + 1
@@ -899,6 +918,21 @@ func detectProtectedLinePixels(candidate *image.Gray, textHeight int, config cle
 		}
 	}
 	return protected
+}
+
+func isAttachedTextStroke(stroke image.Rectangle, ink *image.Gray, word image.Rectangle) bool {
+	if !stroke.In(word) || stroke.Dx() < 6*stroke.Dy() || stroke.Dx()*4 > word.Dx() {
+		return false
+	}
+	// A short horizontal run with glyph ink along its edge belongs
+	// to the recognized text. An isolated rule has a clean gap.
+	attached := 0
+	for x := stroke.Min.X; x < stroke.Max.X; x++ {
+		if ink.GrayAt(x, stroke.Min.Y-1).Y != 0 || ink.GrayAt(x, stroke.Max.Y).Y != 0 {
+			attached++
+		}
+	}
+	return attached*4 >= stroke.Dx()
 }
 
 func isTextPixel(pixel, foreground, background color.NRGBA) bool {

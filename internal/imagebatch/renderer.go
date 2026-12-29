@@ -212,7 +212,11 @@ func (r *Renderer) Prepare(ctx context.Context, source *image.NRGBA, page ocr.OC
 			cleanup = sourceBoxes[index]
 		}
 		cleanup = clampBoxToBounds(cleanup, parent.Bounds)
-		background, err := SampleBackground(ctx, source, boxFromOCR(cleanup), backgroundSampleWidth, minimumBackgroundSamples, maximumBackgroundSamples)
+		var backgroundBounds image.Rectangle
+		if parent.Detection == horizontalDividers {
+			backgroundBounds = ocrRectangle(parent.Bounds)
+		}
+		background, err := sampleBackgroundWithin(ctx, source, boxFromOCR(cleanup), backgroundSampleWidth, minimumBackgroundSamples, maximumBackgroundSamples, backgroundBounds)
 		if err != nil {
 			return RenderDocument{}, fmt.Errorf("sample background for block %s: %w", paragraph.ID, err)
 		}

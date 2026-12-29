@@ -231,6 +231,16 @@ func classifySourceCollision(left, right renderCandidate) (CollisionDiagnostic, 
 		diagnostic.CollisionClass = "duplicate"
 		return diagnostic, true
 	}
+	if diagnostic.ParagraphOverlapRatio >= .9 && diagnostic.TextRegionOverlapRatio >= .8 {
+		full, fragment := left.paragraph, right.paragraph
+		if len(full.Lines) == 1 {
+			full, fragment = fragment, full
+		}
+		if matchesContainedHanFragment(full, fragment) {
+			diagnostic.CollisionClass = "contained_fragment"
+			return diagnostic, true
+		}
+	}
 	// Geometry by itself is not enough evidence to discard translated text.
 	// Independent labels, table cells, and crossing paragraph AABBs are common.
 	if diagnostic.TextRegionOverlapRatio >= materialSourceTextOverlap {
@@ -241,6 +251,77 @@ func classifySourceCollision(left, right renderCandidate) (CollisionDiagnostic, 
 	diagnostic.CollisionClass = "neighboring_independent_text"
 	diagnostic.Decision = "kept_both"
 	return diagnostic, false
+}
+
+func matchesContainedHanFragment(full, fragment ocr.OCRParagraph) bool {
+	if len(full.Lines) < 2 || len(fragment.Lines) != 1 {
+		return false
+	}
+	fragmentLine := fragment.Lines[0]
+	short := []rune(normalizedCollisionText(fragmentLine.Text))
+	if len(short) < 3 || string(short) != normalizedCollisionText(fragment.Text) || len(short) >= meaningfulTextLength(full.Text) {
+		return false
+	}
+	fragmentBox := fragmentLine.Box
+	fragmentArea := fragmentBox.Width * fragmentBox.Height
+	if fragmentBox.Width <= 0 || fragmentBox.Height <= 0 {
+		return false
+	}
+	var matchingLine *ocr.OCRLine
+	for index := range full.Lines {
+		line := &full.Lines[index]
+		if float64(boxIntersectionArea(line.Box, fragmentBox)) < .8*float64(fragmentArea) || !baselineCompatible(line.Box, fragmentBox) {
+			continue
+		}
+		if matchingLine != nil {
+			return false
+		}
+		matchingLine = line
+	}
+	if matchingLine == nil {
+		return false
+	}
+
+	// Han glyphs give a reasonable position estimate from a line-sized OCR
+	// box. Punctuation contributes to position only.
+	lineText := strings.TrimSpace(matchingLine.Text)
+	fragmentText := strings.TrimSpace(fragmentLine.Text)
+	notHanOrPunctuation := func(character rune) bool {
+		return !unicode.Is(unicode.Han, character) && !unicode.IsPunct(character)
+	}
+	if strings.ContainsFunc(lineText, notHanOrPunctuation) || strings.ContainsFunc(fragmentText, notHanOrPunctuation) {
+		return false
+	}
+	lineRunes := []rune(lineText)
+	span := len([]rune(fragmentText))
+	if span >= len(lineRunes) {
+		return false
+	}
+	advance := float64(matchingLine.Box.Width) / float64(len(lineRunes))
+	left := float64(fragmentBox.X-matchingLine.Box.X) / advance
+	right := left + float64(fragmentBox.Width)/advance
+	matches := 0
+	// Allow one glyph of position error from punctuation widths and loose
+	// OCR bounds. More than one plausible text span is ambiguous.
+	for start := max(0, int(math.Ceil(left-1))); start+span <= len(lineRunes) && float64(start) <= left+1; start++ {
+		if math.Abs(float64(start+span)-right) > 1 {
+			continue
+		}
+		window := []rune(normalizedCollisionText(string(lineRunes[start : start+span])))
+		if len(window) != len(short) {
+			continue
+		}
+		differences := 0
+		for index := range short {
+			if short[index] != window[index] {
+				differences++
+			}
+		}
+		if differences <= 1 {
+			matches++
+		}
+	}
+	return matches == 1
 }
 
 func betterRenderCandidate(left, right renderCandidate) bool {
